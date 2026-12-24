@@ -67,6 +67,8 @@
 | `POST` | `/auth/staff/switch-cafe` | Staff | Switches `active_cafe_id` (verifies active membership!) |
 | `POST` | `/staff/me/offline-pin` | Staff | Set/reset own offline PIN (Argon2id hashed; increments `pin_version`) |
 | `POST` | `/staff/memberships/:userId/reset-pin-lock` | `MANAGER` / `OWNER` | Clears `pin_locked_offline_until_reset` & logs audit event |
+| `POST` | `/staff/members/:userId/password-reset-token` | **`OWNER` ONLY** | Issues one-time hashed reset token (30-min TTL) shown once to Owner (no default passwords!) |
+| `POST` | `/auth/staff/password-reset/confirm` | Public (token-verified) | Consumes one-time reset token, sets new password (Argon2id), revokes sessions & bumps `pin_version` |
 | `POST` | `/staff/devices/:deviceId/sync-auth` | Staff (device-bound) | Syncs authorized staff PIN verifiers, removes revoked users, returns `offlineAuthExpiresAt` |
 
 ### 2.3 Customer WhatsApp Verification (Public → Customer Session)
@@ -140,7 +142,13 @@
 ### 2.8 Payments, Split Payments, Waive, Refunds & Day-End Close
 | Method | Path | Auth / Role | Purpose |
 |---|---|---|---|
-| `POST` | `/staff/orders/:id/payments` | Staff + `Idempotency-Key` | Record Cash or UPI payment row (supports **split payments**); atomically recomputes `orders.payment_status` |
+| `POST` | `/staff/orders/:id/payments` | Staff + `Idempotency-Key` | Record Cash or UPI payment row for standalone order (supports **split payments**); recomputes `orders.payment_status` |
+| `POST` | `/staff/orders/:id/discount` | Staff *(within cap)* / `MANAGER` / `OWNER` | Apply order-level `FLAT_PAISE`/`PERCENT_BPS` discount (mandatory `reason` + `audit_logs`) |
+| `POST` | `/staff/table-sessions/:sessionId/bill` | Staff + `Idempotency-Key` | Issue **one consolidated invoice** covering all non-cancelled orders in a table session |
+| `POST` | `/staff/table-sessions/:sessionId/discount` | Staff *(within cap)* / `MANAGER` / `OWNER` | Apply session-level discount (mandatory `reason` + `audit_logs`) |
+| `POST` | `/staff/table-sessions/:sessionId/payments` | Staff + `Idempotency-Key` | Record Cash or UPI **split payment(s)** against the table session; mirrors status to all session orders |
+| `POST` | `/staff/table-sessions/:sessionId/waive` | **`MANAGER` / `OWNER` ONLY** | Waive remaining unpaid/partial session balance (mandatory reason + audit log) |
+| `GET` | `/staff/table-sessions/:sessionId/upi-qr` | Staff / Customer *(session)* | Returns `upi://pay` payload for remaining session balance |
 | `POST` | `/staff/payments/:paymentId/verify` | Staff | Mark `PENDING_VERIFICATION` → `PAID` or `FAILED` (BR-02) |
 | `POST` | `/staff/orders/:id/waive` | **`MANAGER` / `OWNER` ONLY** | Waive remaining unpaid/partial balance on no-show/unsettled order (mandatory reason + audit log) |
 | `POST` | `/staff/payments/:paymentId/refunds` | **`MANAGER` / `OWNER` ONLY** | Record manual Cash/UPI refund + recompute `orders.payment_status` |

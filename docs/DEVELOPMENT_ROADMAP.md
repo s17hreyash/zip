@@ -48,7 +48,7 @@ flowchart LR
 
 ### **M1 — Staff Authentication, Multi-Cafe RBAC & Audit Log**
 - **Depends on:** M0.
-- **Scope:** `users`, `cafe_memberships`, `staff_sessions`, Argon2id password hashing, `__Host-zip_staff` cookie auth, login/logout/me/switch-cafe, RBAC permission middleware, rate limiting, append-only `audit_logs` service (verify DB role cannot `UPDATE`/`DELETE` `audit_logs`).
+- **Scope:** `users`, `cafe_memberships`, `staff_sessions`, `password_reset_tokens`, Argon2id password hashing, `__Host-zip_staff` cookie auth, login/logout/me/switch-cafe, RBAC permission middleware, **secure `setup:cafe` CLI (first owner, no default passwords)**, **Owner-only staff password reset token**, **operator `recover:owner` CLI**, rate limiting, append-only `audit_logs` service (verify DB role cannot `UPDATE`/`DELETE` `audit_logs`).
 - **Runnable Acceptance Tests:**
   - Wrong password returns `401`; valid login sets `HttpOnly`, `Secure`, `SameSite=Lax` cookie and stores **only SHA-256 hash** in `staff_sessions`.
   - Logged-out or deactivated staff cookie immediately returns `401`.
@@ -105,8 +105,10 @@ flowchart LR
 
 ### **M6 — Payments, Split Payments, Waive, Refunds, 16-Char Invoices & Day-End Close**
 - **Depends on:** M4.
-- **Scope:** `payments` (Cash/UPI, split rows, exact derived `orders.payment_status` including `PARTIALLY_PAID`), `refunds`, Manager/Owner `waive` & settle no-show, `GET /upi-qr`, `invoice_series` + `invoices` (`{CAFE2}{DEV2}/{FY4}/{SEQ6}`, <= 16 chars, GSTIN-aware uniqueness), `day_end_closings` workflow (blocks close on unsynced bills or unacknowledged mismatches unless override reason provided).
+- **Scope:** `payments` (Cash/UPI, split rows, **standalone order OR single `table_session` consolidated billing**, exact derived `payment_status` including `PARTIALLY_PAID`), **discounts policy** (per-role caps, mandatory reason, audit log, offline `DISCOUNT_LIMIT_EXCEEDED` flag), `refunds`, Manager/Owner `waive` & settle no-show, `GET /upi-qr`, `invoice_series` + `invoices` (XOR `order_id` / `table_session_id`, `{CAFE2}{DEV2}/{FY4}/{SEQ6}`, <= 16 chars, GSTIN-aware uniqueness), `day_end_closings` workflow (blocks close on unsynced bills or unacknowledged mismatches unless override reason provided; tracks unsettled sessions).
 - **Runnable Acceptance Tests:**
+  - Two table QR orders inside 1 `table_session` produce **exactly 1 consolidated invoice** and session-level split payments mirror `PAID`/`PARTIALLY_PAID` to both orders; counter/online orders still get 1 invoice each; DB XOR `CHECK` rejects setting both `order_id` and `table_session_id`.
+  - Barista discount fails `403` when `max_staff_discount_bps = 0`; Manager > 15% or > ₹500 fails `403`; Owner discount requires non-empty `reason` and logs `audit_logs`.
   - Split payment: ₹100 Cash (`PAID`) on ₹220 order → `orders.payment_status = 'PARTIALLY_PAID'`; adding ₹120 UPI (`PAID`) → **`PAID`**.
   - Attempted ₹150 extra payment on ₹220 order (total ₹250) returns `409 OVERPAYMENT_NOT_ALLOWED`.
   - Customer with `COMPLETED` + `UNPAID` or `PARTIALLY_PAID` order is blocked (`409 UNSETTLED_UNPAID_ORDER`) from placing a new advance order until settled (`PAID`) or Manager-waived (`WAIVED`).

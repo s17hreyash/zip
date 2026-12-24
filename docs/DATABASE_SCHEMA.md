@@ -43,8 +43,9 @@
 | `phone_verification_status` | `VERIFIED_WHATSAPP`, `UNVERIFIED_COUNTER`, `ANONYMIZED` |
 | `consent_purpose` | `TRANSACTIONAL_WHATSAPP`, `MARKETING_OPT_IN`, `FEEDBACK_CONTACT_OPT_IN`, `LIVE_LOCATION_SESSION` |
 | `feedback_rating` | `POOR`, `OKAY`, `LOVED` *(or 1–5 integer check — map cleanly in API)* |
+| `discount_type` | `FLAT_PAISE`, `PERCENT_BPS` |
 | `sync_batch_status` | `PROCESSING`, `COMPLETED`, `COMPLETED_WITH_FLAGS` |
-| `mismatch_reason` | `PRICE_DIFF`, `TAX_DIFF`, `STALE_MENU_VERSION`, `UNKNOWN_MENU_VERSION`, `ITEM_NOT_FOUND` |
+| `mismatch_reason` | `PRICE_DIFF`, `TAX_DIFF`, `STALE_MENU_VERSION`, `UNKNOWN_MENU_VERSION`, `ITEM_NOT_FOUND`, `DISCOUNT_LIMIT_EXCEEDED` |
 | `table_session_close_reason` | `ALL_ORDERS_SETTLED`, `IDLE_TIMEOUT`, `STAFF_CLOSED`, `NEW_SESSION_REPLACED` |
 | `day_end_status` | `OPEN`, `CLOSED` |
 | `notification_channel` | `WHATSAPP`, `WEB_STATUS` |
@@ -155,6 +156,9 @@ erDiagram
 | `offline_pin_window_hours` | `INTEGER` | `NOT NULL DEFAULT 72 CHECK (1 <= x <= 168)` | Max offline PIN unlock window |
 | `offline_idle_lock_min` | `INTEGER` | `NOT NULL DEFAULT 15 CHECK (>= 1)` | Screen idle lock |
 | `counter_phone_warn_per_day` | `INTEGER` | `NOT NULL DEFAULT 5 CHECK (>= 2)` | Outlier warning threshold (OQ-08) |
+| `max_staff_discount_bps` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (0 <= x <= 10000)` | Barista discount cap (`0` = disabled by default) |
+| `max_manager_discount_bps` | `INTEGER` | `NOT NULL DEFAULT 1500 CHECK (0 <= x <= 10000)` | Manager % cap (default 15%) |
+| `max_manager_discount_paise` | `INTEGER` | `NOT NULL DEFAULT 50000 CHECK (>= 0)` | Manager flat cap (default ₹500) |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 
 #### `cafe_operating_hours` *(Tenant)*
@@ -210,6 +214,18 @@ erDiagram
 | `revoked_at` | `TIMESTAMPTZ` | `NULL` | Immediate server-side revocation |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | `last_seen_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
+
+#### `password_reset_tokens` *(Global — one-time staff/owner password reset)*
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | `UUID` | `PK` | |
+| `user_id` | `UUID` | `NOT NULL, FK -> users(id)` | Target staff/owner account |
+| `cafe_id` | `UUID` | `NULL, FK -> cafes(id)` | Set for Owner-initiated staff reset; `NULL` for operator CLI owner recovery |
+| `issued_by_user_id` | `UUID` | `NULL, FK -> users(id)` | `OWNER` who issued reset (`NULL` for CLI recovery) |
+| `token_hash` | `TEXT` | `NOT NULL UNIQUE` | SHA-256 of 256-bit random token (**never plaintext**) |
+| `expires_at` | `TIMESTAMPTZ` | `NOT NULL` | Short TTL (30 min default) |
+| `consumed_at` | `TIMESTAMPTZ` | `NULL` | One-time use |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 
 #### `devices` *(Tenant — billing / kitchen tablets & PCs)*
 | Column | Type | Constraints | Notes |
@@ -357,9 +373,17 @@ erDiagram
 | `table_id` | `UUID` | `NOT NULL, FK (cafe_id, table_id) -> cafe_tables` | |
 | `opened_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | `last_activity_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Updated on every order/payment event; drives auto-close |
+| `payment_status` | `payment_status` | `NOT NULL DEFAULT 'UNPAID'` | Derived atomically from session `payments` + `refunds` |
+| `discount_type` | `discount_type` | `NULL` | `FLAT_PAISE` or `PERCENT_BPS` (session-level bill discount) |
+| `discount_value` | `INTEGER` | `NULL CHECK (>= 0)` | Raw flat paise or basis points |
+| `discount_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Computed session discount applied before GST *(CA to confirm)* |
+| `discount_reason` | `TEXT` | `NULL CHECK (length(x) <= 300)` | Mandatory when `discount_paise > 0` (`CHECK`) |
+| `discount_applied_by_user_id` | `UUID` | `NULL, FK -> users(id)` | Audited |
 | `closed_at` | `TIMESTAMPTZ` | `NULL` | Active while `NULL` |
 | `closed_reason` | `table_session_close_reason` | `NULL` | `ALL_ORDERS_SETTLED`, `IDLE_TIMEOUT`, `STAFF_CLOSED`, `NEW_SESSION_REPLACED` |
 | *Partial Unique Index:* | — | `UNIQUE (cafe_id, table_id) WHERE closed_at IS NULL` | **At most 1 active session per table** |
+
+> **One bill & one invoice per table session:** All non-cancelled/non-rejected/non-expired orders attached to a `table_session_id` roll up into **one consolidated `invoices` row** and **session-scoped `payments` rows** (supporting Cash + UPI splits). Counter and online orders (`table_session_id IS NULL`) keep **one invoice each**.
 
 > **Automatic table session closure (background ticker every 60s):**
 > 1. **`ALL_ORDERS_SETTLED`:** All orders in session are terminal (`COMPLETED`/`CANCELLED`/`REJECTED`/`EXPIRED`) **and** settled (`PAID`/`VOIDED`/`WAIVED`/`REFUNDED`), and `now() >= last_activity_at + table_session_settled_close_min` (default 15 min — keeps guests ordering dessert inside the same visit).
@@ -454,7 +478,11 @@ erDiagram
 | `tracking_token_hash` | `TEXT` | `NULL UNIQUE` | Signed/opaque token for customer status & <15s feedback |
 | `receipt_qr_token_hash` | `TEXT` | `NULL UNIQUE` | Printed on receipt (48h window) for retroactive link/feedback |
 | `subtotal_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | Sum of items + modifiers before discount |
-| `discount_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (0 <= x <= subtotal_paise)` | |
+| `discount_type` | `discount_type` | `NULL` | `FLAT_PAISE` or `PERCENT_BPS` (order-level discount) |
+| `discount_value` | `INTEGER` | `NULL CHECK (>= 0)` | Raw flat paise or basis points |
+| `discount_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (0 <= x <= subtotal_paise)` | Computed pre-tax discount *(CA to confirm tax effect)* |
+| `discount_reason` | `TEXT` | `NULL CHECK (length(x) <= 300)` | Mandatory when `discount_paise > 0` (`CHECK`) |
+| `discount_applied_by_user_id` | `UUID` | `NULL, FK -> users(id)` | Staff who applied discount (audited!) |
 | `delivery_fee_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | |
 | `tax_total_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Sum of CGST + SGST (snapshot) |
 | `total_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | Final payable in integer paise |
@@ -557,12 +585,13 @@ erDiagram
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | *Unique:* | — | `UNIQUE (cafe_id, device_id, financial_year)` | **No series collisions across devices or years** |
 
-#### `invoices` *(Tenant — 1:1 with billed `orders`)*
+#### `invoices` *(Tenant — XOR: 1 per `order` OR 1 per `table_session`)*
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | `id` | `UUID` | `PK` | |
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | `UNIQUE (cafe_id, id)` |
-| `order_id` | `UUID` | `NOT NULL, FK (cafe_id, order_id) -> orders` | `UNIQUE (cafe_id, order_id)` |
+| `order_id` | `UUID` | `NULL, FK (cafe_id, order_id) -> orders` | Counter & online orders (`table_session_id` must be `NULL`) |
+| `table_session_id` | `UUID` | `NULL, FK (cafe_id, table_session_id) -> table_sessions` | Consolidated bill for **all** orders in a table session (`order_id` must be `NULL`) |
 | `invoice_series_id` | `UUID` | `NOT NULL, FK (cafe_id, invoice_series_id) -> invoice_series` | |
 | `device_id` | `UUID` | `NOT NULL, FK (cafe_id, device_id) -> devices` | |
 | `gstin` | `TEXT` | `NULL` | Snapshot from `cafes.gstin` (guards uniqueness across cafes sharing 1 GSTIN!) |
@@ -570,19 +599,22 @@ erDiagram
 | `sequence_number` | `INTEGER` | `NOT NULL CHECK (1 <= x <= 999999)` | Consecutive within `(cafe_id, device_id, financial_year)` |
 | `invoice_number` | `TEXT` | `NOT NULL CHECK (length(invoice_number) <= 16)` | **`{CAFE2}{DEV2}/{FY4}/{SEQ6}` — exact 16 chars max up to `999999` (CA to confirm!)** |
 | `taxable_amount_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | |
+| `discount_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Snapshot of discount applied pre-tax |
 | `cgst_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | |
 | `sgst_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | |
 | `total_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | |
 | `issued_at` | `TIMESTAMPTZ` | `NOT NULL` | Local sale timestamp preserved on offline sync |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Server persist time |
-| *Unique:* | — | `UNIQUE (cafe_id, device_id, financial_year, sequence_number)`<br>`UNIQUE (cafe_id, invoice_number)`<br>`UNIQUE (gstin, invoice_number) WHERE gstin IS NOT NULL` | **Zero collisions across devices OR cafes sharing one GSTIN** |
+| *Check (XOR):* | — | `CHECK ((order_id IS NOT NULL) <> (table_session_id IS NOT NULL))` | **Exactly one billing target: single order OR table session** |
+| *Unique:* | — | `UNIQUE (cafe_id, order_id) WHERE order_id IS NOT NULL`<br>`UNIQUE (cafe_id, table_session_id) WHERE table_session_id IS NOT NULL`<br>`UNIQUE (cafe_id, device_id, financial_year, sequence_number)`<br>`UNIQUE (cafe_id, invoice_number)`<br>`UNIQUE (gstin, invoice_number) WHERE gstin IS NOT NULL` | **1 invoice per order OR 1 per table session; zero collisions** |
 
-#### `payments` *(Tenant — supports split payments)*
+#### `payments` *(Tenant — XOR: `order` OR `table_session`; supports split payments)*
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | `id` | `UUID` | `PK` | |
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | `UNIQUE (cafe_id, id)` |
-| `order_id` | `UUID` | `NOT NULL, FK (cafe_id, order_id) -> orders` | Multiple rows allowed per order (Cash + UPI split) |
+| `order_id` | `UUID` | `NULL, FK (cafe_id, order_id) -> orders` | Counter & online orders |
+| `table_session_id` | `UUID` | `NULL, FK (cafe_id, table_session_id) -> table_sessions` | Consolidated payment(s) for all orders in session |
 | `method` | `payment_method` | `NOT NULL` | `CASH`, `UPI` (Stage 1) |
 | `status` | `payment_status` | `NOT NULL` | Row state: `UNPAID`, `PENDING_VERIFICATION`, `PAID`, `FAILED`, `VOIDED`, `WAIVED`, `REFUND_PENDING`, `REFUNDED` |
 | `amount_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | Partial amount for split payment |
@@ -594,9 +626,11 @@ erDiagram
 | `waived_at` | `TIMESTAMPTZ` | `NULL` | |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
+| *Check (XOR):* | — | `CHECK ((order_id IS NOT NULL) <> (table_session_id IS NOT NULL))` | **Either single order OR table session** |
 
-> **Exact derivation rule for `orders.payment_status` (recomputed atomically on every payment/refund change):**
-> Let `paid_sum = SUM(payments.amount_paise WHERE status = 'PAID')`, `refunded_sum = SUM(refunds.amount_paise)`, `waived_sum = SUM(payments.amount_paise WHERE status = 'WAIVED')`. Evaluate strictly in order:
+> **Exact derivation rule for `orders.payment_status` & `table_sessions.payment_status` (recomputed atomically on every payment/refund change):**
+> For a standalone order, use `orders.total_paise` and `payments` where `order_id = X`. For a table session, use `session_total = SUM(orders.total_paise WHERE order_status NOT IN ('CANCELLED','REJECTED','EXPIRED')) - table_sessions.discount_paise` and `payments` where `table_session_id = S` — and **mirror the derived status down to each active order in the session inside the same transaction!**
+> Let `paid_sum = SUM(amount_paise WHERE status = 'PAID')`, `refunded_sum = SUM(refunds.amount_paise)`, `waived_sum = SUM(amount_paise WHERE status = 'WAIVED')`. Evaluate strictly in order:
 > 1. Any `payment.status = 'REFUND_PENDING'` → **`REFUND_PENDING`**
 > 2. `paid_sum > 0` AND `refunded_sum >= paid_sum` → **`REFUNDED`**
 > 3. `paid_sum >= orders.total_paise` (includes ₹0 orders) → **`PAID`** *(app rejects overpayments)*
@@ -671,6 +705,7 @@ erDiagram
 | `unsynced_bills_reported_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Device-reported unsynced bills at close |
 | `unacknowledged_mismatch_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Must be `0` unless override reason given |
 | `unclosed_orders_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Open orders at close |
+| `unsettled_sessions_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Open/unsettled table sessions at close |
 | `override_reason` | `TEXT` | `NULL CHECK (length(x) <= 300)` | Mandatory if closing with unsynced bills or mismatches |
 | `closed_by_user_id` | `UUID` | `NULL, FK -> users(id)` | **Manager/Owner only** |
 | `closed_at` | `TIMESTAMPTZ` | `NULL` | |

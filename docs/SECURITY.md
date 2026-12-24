@@ -8,7 +8,10 @@
 
 ## 1. Authentication & Session Security
 
-1. **Staff accounts (online):**
+1. **Staff accounts (online — NO default passwords):**
+   - **Initial setup CLI:** Creating a cafe and its first `OWNER` uses an explicit server CLI (`setup:cafe`) that prompts for password with hidden input (or reads secure stdin) — **never hardcoded/default passwords, never passed in CLI argv/shell history**.
+   - **Owner-controlled staff reset:** `OWNER` calls `POST /staff/members/:userId/password-reset-token` to generate a one-time 256-bit token (stored **SHA-256 hashed** in `password_reset_tokens`, 30-min TTL). Consuming it resets the password, revokes all active staff sessions, increments `pin_version`, and logs `audit_logs`.
+   - **Locked-out Owner recovery:** Out-of-band operator procedure only — requires host/DB shell access + founder identity verification to run `recover:owner -- --email <owner>` (issues one-time hashed reset token, revokes active sessions, logs `audit_logs`). **Never** expose an unauthenticated web "magic reset" backdoor.
    - Passwords hashed with **Argon2id** (unique salt, memory-hard parameters tuned at implementation). Never store plaintext or reversible passwords.
    - Sessions use **256-bit cryptographically random opaque tokens** stored **SHA-256 hashed** in `staff_sessions`.
    - Delivered via `__Host-zip_staff` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`). **Never stored in `localStorage`.**
@@ -43,6 +46,8 @@ Check permissions **explicitly on every route handler** — never rely on hiding
 | Verify Cash/UPI payment (`PAID` / `FAILED`) | **Deny** | Allow | Allow | Allow |
 | **Waive** unpaid no-show (`WAIVED`) | **Deny** | **Deny** | Allow *(reason + audit)* | Allow *(reason + audit)* |
 | Record manual **refund** | **Deny** | **Deny** | Allow *(reason + audit)* | Allow *(reason + audit)* |
+| Apply **discount** | **Deny** | Up to `max_staff_discount_bps` *(default 0%)* | Up to Manager caps *(15% / ₹500 default)* | Unrestricted *(<= subtotal)* |
+| Reset staff password (token) | **Deny** | **Deny** | **Deny** | **Allow ONLY** *(audit)* |
 | Acknowledge offline price mismatch | **Deny** | **Deny** | Allow *(audit)* | Allow *(audit)* |
 | **Day-end close** (incl. override reason) | **Deny** | **Deny** | Allow *(audit)* | Allow *(audit)* |
 | View customer **phone numbers** (BR-11) | Own only | **Deny** *(default)* | Allow *(ops only)* | Allow |
