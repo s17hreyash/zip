@@ -1,7 +1,7 @@
 # .ZIP — Customer Insights & Intelligence Dashboard Specification
 
 > **Status:** Planning baseline (documentation only; nothing implemented).
-> **Important context:** `docs/HANDOFF.md` is currently empty (0 bytes) and `docs/PRODUCT_REQUIREMENTS.md` does not exist yet. Every proposed threshold, segmentation definition, and capture step below is explicitly labelled as a **Proposal** and must be confirmed against `docs/HANDOFF.md` once populated. Section 7 lists the exact new capture steps pending sync into `docs/PRODUCT_REQUIREMENTS.md`.
+> **Source of truth:** Aligned with `docs/HANDOFF.md` (including §4, §6, and §15 decisions dated 2026-12-25) and `docs/PRODUCT_REQUIREMENTS.md`. Proposed metric thresholds and capture defaults are explicitly marked as **Changeable Proposals**. Section 7 lists the capture steps synced into `docs/PRODUCT_REQUIREMENTS.md`.
 
 ---
 
@@ -17,19 +17,21 @@ The Customer Insights dashboard is designed to give a non-technical independent 
 
 ---
 
-## 2. Proposed Customer Segment Definitions *(Proposal — Pending Founder Approval)*
+## 2. Customer Segment Definitions *(Mutually Exclusive — Exact Evaluation Order)*
 
-Computed **per cafe** using completed (non-cancelled, non-refunded-in-full) orders linked to an identified customer (verified phone number via WhatsApp ordering/QR/delivery, or optionally entered at the counter).
+Computed **per cafe** using completed (non-cancelled, non-refunded-in-full) orders linked to an identified customer (verified phone via WhatsApp for customer-placed orders, or optionally entered at the counter). Orders are first grouped into **visits** using the **60-minute rule** below.
 
-| Segment | Proposed Definition | Notes |
-|---|---|---|
-| **New** | `lifetime_completed_orders == 1` **OR** first completed order falls within the selected reporting period and `prior_completed_orders == 0`. | For period charts ("this month's orders"), count a customer as *New* on their **first-ever** completed order at this cafe. |
-| **Returning** | `lifetime_completed_orders >= 2` AND **not** meeting the *Regular* threshold (e.g., 2–3 completed orders in a rolling 30-day window, or returning after >30 days). | Distinguishes someone who came back once/occasionally from a true habit customer. |
-| **Regular** | `>= 4` completed orders in the trailing **30 days** *(Proposal; alternative: `>= 3` in 30 days for specialty cafes with lower weekly frequency — see Open Questions)*. | Mutually exclusive with *New* and *Returning* inside a snapshot view so segments sum to 100% of identified customers. |
-| **At-Risk / Lapsed** *(optional sub-label)* | Previously *Returning* or *Regular*, with **no completed order in the last 30 days** (at-risk) or **60 days** (lapsed). | Helpful for win-back actions in Stage 2 CRM without altering the primary 3-way split. |
-| **Unidentified** | Completed order with **no linked customer phone/ID** (e.g., quick cash/UPI counter walk-in where phone was skipped). | **Excluded** from customer count, visit frequency, and retention denominators; shown separately in Metric #1. |
+For every unique identified customer who has at least 1 completed visit in the selected reporting period, evaluate their segment in this **exact order** (first match wins — segments are 100% mutually exclusive and sum to 100%):
 
-> **Rule:** Never count two orders by the same customer within 30 minutes as two separate *visits* when calculating visit frequency (e.g., ordering a coffee and later a cookie during the same sitting). Propose grouping orders by the same customer within a **60-minute window** *(or same dine-in table session)* into one **visit** — see Open Questions.
+| Check Order | Segment | Exact Definition | Example / Notes |
+|---|---|---|---|
+| **1** | **New** | First-ever completed visit falls within the selected reporting period **AND** total lifetime completed visits so far `== 1`. | A customer visiting for the very first time this month and not yet back. |
+| **2** | **Regular** | `>= 4` completed visits in the trailing **30 days** *(per-cafe configurable; default = `4` visits — Changeable Proposal)*. | Evaluated *after* New, so someone with 4+ visits in their first 30 days is classified as **Regular**. |
+| **3** | **Returning** | **Everyone else** (i.e., any identified customer active in the period who is neither `New` nor `Regular`). | Covers customers with 2–3 visits in 30 days, or a past customer returning after >30 days. |
+| *(Optional sub-label)* | **At-Risk / Lapsed** | Previously `Returning` or `Regular`, with **no completed visit in the last 30 days** (at-risk) or **60 days** (lapsed). | Helpful for win-back actions in Stage 2 CRM; shown separately so the primary 3-way split always sums to 100%. |
+| *(Excluded)* | **Unidentified** | Completed order with **no linked customer phone/ID** (e.g., quick cash/UPI counter walk-in where phone was skipped). | **Excluded** from customer count, visit frequency, and retention denominators; shown separately in Metric #1. |
+
+> **60-Minute Visit Grouping Rule:** Group multiple completed orders by the same identified customer within a **60-minute window** *(or within the same dine-in table session, even if the sitting lasts longer than 60 minutes)* into **1 visit** everywhere in .ZIP (customer segments, visit frequency, retention, and reports). For example, ordering a coffee at 10:00 AM and a cookie at 10:40 AM counts as **1 visit**, not 2.
 
 ---
 
@@ -52,12 +54,12 @@ All metrics default to a selectable date range (e.g., Last 7 / 30 / 90 days) unl
 #### Metric 2 — New vs Returning vs Regular Customers
 - **Label:** `Observed Fact` *(using approved segment definitions)*
 - **Owner question:** *"Who is visiting me right now — mostly first-timers, occasional visitors, or regulars?"*
-- **Exact calculation:** Over **unique identified customers** with at least 1 completed order in the selected period:
+- **Exact calculation:** Over **unique identified customers** with at least 1 completed **visit** (60-minute grouping rule) in the selected period, evaluated strictly in order **`New` → `Regular` → `Returning`** (Section 2):
   - `New % = (Unique New customers in period / Total unique identified customers in period) × 100`
-  - `Returning % = (Unique Returning customers in period / Total unique identified customers in period) × 100`
   - `Regular % = (Unique Regular customers in period / Total unique identified customers in period) × 100`
+  - `Returning % = (Unique Returning customers in period / Total unique identified customers in period) × 100`
   (Also display raw counts and an info badge: *"Based on X% of orders with an identified customer."*)
-- **Data required & capture moment:** `order.customer_id`, `order.completed_at`, `order.status` (per-cafe history across all time for prior-order check). Captured at **order completion** once customer identity is linked (WhatsApp verification for online/QR/delivery, optional phone at counter).
+- **Data required & capture moment:** `order.customer_id`, `order.completed_at`, `order.status` (per-cafe history across all time for prior-visit check). Captured at **order completion** once customer identity is linked (WhatsApp verification for online/QR/delivery, optional phone at counter).
 - **Minimum data gate:** **30 identified orders AND 15 unique identified customers**, plus at least **14 days** of cafe order history (for *Regular* detection, require **30 days** of history; before 30 days, display only *New vs Returning* with a badge *"Regulars unlock after 30 days of data"*). Otherwise show a progress card: *"Collecting customer history — X/15 identified customers so far."*
 - **Suggested chart type:** **Donut chart** (or **3-segment proportional bar**) with count + % labels and a subtle note displaying the Unidentified Order Share.
 
@@ -65,7 +67,7 @@ All metrics default to a selectable date range (e.g., Last 7 / 30 / 90 days) unl
 - **Label:** `Observed Fact`
 - **Owner question:** *"How often does an average repeat customer actually come back in a month?"*
 - **Exact calculation:**
-  - Group each identified customer's completed orders into **visits** (proposed rule: same customer within 60 minutes or same table session = 1 visit).
+  - Group each identified customer's completed orders into **visits** using the **60-minute window** *(or same dine-in table session)* = 1 visit.
   - $$\text{Average Monthly Visits} = \frac{\text{Total visits by identified customers in 30 days}}{\text{Unique identified customers in 30 days}}$$
   - Also compute **distribution buckets**: `1 visit`, `2 visits`, `3–4 visits`, `5+ visits` (shows skew better than mean alone).
 - **Data required & capture moment:** `order.customer_id`, `order.table_session_id` (if dine-in), `order.created_at`, `order.status`. Captured at **order creation & completion**.
@@ -280,9 +282,9 @@ Every dashboard widget, insight banner, and recommendation card **must** display
 
 ---
 
-## 7. New Capture Steps Pending Sync to `docs/PRODUCT_REQUIREMENTS.md`
+## 7. Capture Steps Synced to `docs/PRODUCT_REQUIREMENTS.md`
 
-*(Because `docs/PRODUCT_REQUIREMENTS.md` does not yet exist and `docs/HANDOFF.md` is still 0 bytes, these capture requirements are staged here to be merged directly into the PRD once created.)*
+These 10 capture requirements are reflected in `docs/PRODUCT_REQUIREMENTS.md` (Section 6 / Capture Requirements):
 
 1. **Counter optional phone field** (non-blocking, skipped in 1 tap; tagged `unverified_counter`).
 2. **Receipt QR token** linking a printed counter bill to a customer profile *if* the customer later scans it for digital updates or feedback.
@@ -297,17 +299,17 @@ Every dashboard widget, insight banner, and recommendation card **must** display
 
 ---
 
-## 8. Open Questions
+## 8. Open Questions (With Changeable Defaults)
 
-1. **Missing `docs/HANDOFF.md` rules:** What existing customer, feedback, privacy, or retention rules are in `HANDOFF.md` Section 6?
-2. **"Regular" threshold tuning:** Is `>= 4 completed orders in 30 days` right for all Indian independent cafes, or should specialty/destination cafes be able to configure it (e.g., `>= 3` in 30 days)?
-3. **Visit grouping window:** Is **60 minutes** the right window to merge repeat orders from the same customer into one visit (vs same calendar day, vs same table session)?
-4. **Counter unverified phones:** Should counter-entered phone numbers (`unverified_counter`) count toward `New / Returning / Regular` immediately, or only after WhatsApp verification? (Risk: typos or barista entering their own number for multiple bills — needs fraud/outlier guard.)
-5. **Cross-order customer linking on table QR:** If 4 friends share a table QR and 1 person verifies on WhatsApp, all orders under that session attribute to 1 customer. Is that acceptable for trial?
-6. **Receipt QR attribution window:** How long should a printed receipt QR remain valid for retroactive linking and feedback (e.g., 24 hours vs 72 hours)?
-7. **Feedback incentive:** Should cafes ever offer a small discount/loyalty perk for completing feedback (Stage 2), or could that bias positive ratings?
-8. **Negative feedback alert routing:** Should `Not great` / `<= 2 star` feedback trigger an instant alert to the cafe manager/owner (during service hours), or only appear on the dashboard?
-9. **Minimum data gates:** Are the proposed sample thresholds (`10`, `15`, `20`, `30`, `50`, `100` orders/customers) appropriate for a small cafe doing ~40–80 orders/day?
-10. **AI provider & data residency:** Which LLM provider (if any) is acceptable in Stage 3 for theme grouping and recommendations, and are there Indian data-residency preferences under DPDP review?
-11. **Deletion SLA & verification:** How will we verify that a deletion request genuinely comes from the phone owner (e.g., via WhatsApp verification) before anonymizing their cafe history?
-12. **Customer-facing language:** Should the <15-second feedback flow and consent notice support regional Indian languages in addition to English at launch or in Stage 2?
+1. **"Regular" threshold tuning** — *Default (changeable):* `>= 4` completed visits in the trailing 30 days, configurable per cafe (e.g., specialty/destination cafes may lower to `3`).
+2. **Visit grouping rule** — *Settled:* **60-minute window** (or same dine-in table session) everywhere across .ZIP.
+3. **Counter unverified phones** — *Default (changeable):* Count `unverified_counter` phone entries separately or flag low-confidence until WhatsApp verification; add outlier guard (e.g., warn manager if one phone appears on >5 unrelated bills in one day). **Needs founder confirmation.**
+4. **Cross-order customer linking on table QR** — *Default (changeable):* Attribute all orders under a shared table QR session to the verified customer who placed them (acceptable for Stage 1 trial; multi-payer split attribution later).
+5. **Receipt QR attribution window** — *Default (changeable):* Valid for **48 hours** after bill completion for retroactive linking and feedback.
+6. **Feedback incentive** — *Default (changeable):* **No incentive** in Stage 1 to avoid biasing positive ratings; revisit in Stage 2 loyalty.
+7. **Negative feedback alert routing** — *Default (changeable):* Flag `Not great` / `<= 2 star` feedback at the top of the owner/manager dashboard immediately; instant WhatsApp/push alert deferred until Stage 2.
+8. **Minimum data gates** — *Default (changeable):* Proposed thresholds (`10`, `15`, `20`, `30`, `50`, `100` orders/customers) apply to start; review after the first 2 weeks of the One Bite trial.
+9. **AI provider & data residency** — *Default (changeable):* No external LLM call in Stage 1; Stage 3 provider choice requires DPDP legal review. **Needs founder decision before Stage 3.**
+10. **Deletion SLA & verification** — *Default (changeable):* Verify deletion requester via WhatsApp OTP/message from the registered number; complete anonymization within **15 days** (well under DPDP Rule 14's 90-day ceiling). **Needs legal/founder confirmation.**
+11. **Customer-facing language** — *Default (changeable):* English first for One Bite trial; Hindi/regional language support for feedback and DPDP notices planned for Stage 2.
+12. **Consent & WhatsApp manual offers (`HANDOFF.md` §6)** — *Aligned:* Owners send promotional offers manually via WhatsApp **only** to customers with `marketing_opt_in = true`; never export phone numbers to unauthorized staff.
