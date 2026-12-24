@@ -11,7 +11,7 @@
 - **Product:** `.ZIP` — cafe management, ordering, and customer intelligence platform for independent cafes in India (initial market: Bhopal; first demo cafe: **One Bite**).
 - **Team & audience:** Two-person startup serving busy, non-technical cafe owners, baristas working fast during rush hour, and walk-in/regular customers.
 - **No customer app download:** Customers interact exclusively through mobile web, table QR codes, and WhatsApp.
-- **Multi-cafe from day one:** Every business record belongs to a cafe (`cafe_id`). Users access only authorized cafes. Never hardcode One Bite as a single-cafe system.
+- **Multi-cafe from day one:** `.ZIP` is built for **any independent cafe** (One Bite is only the demo and first trial site). Every business record belongs to a cafe (`cafe_id`). Hardware, tax/GST, payment rules, operating hours, invoice series prefix, and thresholds are **per-cafe or per-device settings** — never hardcoded to any single cafe.
 - **Core rule:** Backend and functional reliability first. Plain test screens are built right after ordering, pre-arrival, and kitchen backend work (D-07). Visual polish and branding come last.
 
 ---
@@ -24,7 +24,7 @@
 | **D-02** | Full feature parity with Petpooja, plus pre-arrival ordering and customer intelligence. Build is staged; nothing is dropped. |
 | **D-03** | Customers browse without login and verify through WhatsApp when ordering (applies to self-service ordering; counter walk-ins stay optional 1-tap phone). |
 | **D-04** | Pay at pickup is a per-cafe setting. Existing acceptance and unpaid-order rules apply. |
-| **D-05** | Arrival is a 5-minute window. Live location is optional and only while the page is open. Include an **"I've arrived"** button. No reliance on background GPS. |
+| **D-05** | Arrival is a 5-minute window. Live location is optional and only while the page is open. Include an **"I've arrived"** button. No reliance on background GPS. **Stage 1:** live location only shows staff that the customer is approaching; it does **not** change preparation time. |
 | **D-06** | Counter billing and kitchen ticket printing work offline on the billing device and sync without duplicates. Offline bills use the last synced menu and price version; the server checks on sync and flags mismatches. Online ordering pauses while the cafe is offline. |
 | **D-07** | Plain test screens are built after ordering, pre-arrival, and kitchen backend work. |
 | **D-08** | **No `QUEUED` status.** Accepted orders due now move automatically to **`PREPARING`** (staff-facing label: **"Make now"**). Scheduled orders wait in **`NOT_YET`** and move automatically to `PREPARING` when due (or on `"I've arrived"`). The kitchen's **only routine tap** is **`READY`**. Customers can cancel only before `PREPARING`. |
@@ -85,13 +85,13 @@ Every self-service order flow (Takeaway, Table QR, Pre-Arrival, Delivery) valida
 
 ### 4.3 Pre-Arrival Order (Main Differentiator)
 1. **Browse & select arrival window:** Customer opens mobile web (no login), builds order (often repeating usual items), and selects a **5-minute arrival window** (e.g., `10:15–10:20`). Generally for walking customers within ~10 minutes.
-2. **Optional live location (D-05):** Customer may opt in to share **foreground live location while the page stays open** (browser prompt; discarded after completion; never relies on background GPS).
+2. **Optional live location (D-05):** Customer may opt in to share **foreground live location while the page stays open** (browser prompt; discarded after completion; never relies on background GPS). **In Stage 1, live location only displays an *"Approaching"* indicator to staff — it does NOT change the scheduled preparation time.**
 3. **Verify & unpaid check:** Customer verifies via WhatsApp (D-03). Server checks blocking unpaid orders (BR-06, Section 5.3) — blocked until settled or waived by a Manager/Owner.
 4. **Place & 60s device ACK (D-09):** Order starts in **`PENDING_ACK`**. If no ACK in 60s → **`EXPIRED`**, customer notified.
 5. **Confirmed routing:**
    - If **first-time customer** (BR-05) OR **pay-at-pickup = OFF** (awaiting manual UPI verification) → **`PENDING_ACCEPTANCE`**.
    - Else if due now (`scheduled_prep_at <= now`) → **`PREPARING`** (**"Make now"**).
-   - Else → **`NOT_YET`** (scheduled around `arrival_window_start - item_max_prep_time - 2 min` buffer; OQ-11).
+   - Else → **`NOT_YET`** (scheduled strictly from `arrival_window_start - item_max_prep_time - cafe_prep_buffer_min`; OQ-11).
 6. **Automatic trigger & `"I've arrived"` (D-05, D-08):**
    - Scheduler automatically moves **`NOT_YET` → `PREPARING`** (**"Make now"**) when `scheduled_prep_at` arrives — no staff "Start" tap required.
    - Customer can tap **"I've arrived"** at any time — immediately highlights *Arrived* and promotes `NOT_YET` → `PREPARING` (**"Make now"**).
@@ -125,9 +125,11 @@ Every self-service order flow (Takeaway, Table QR, Pre-Arrival, Delivery) valida
    - Customer pays Cash or cafe UPI QR. Staff verify UPI / take cash and mark `PAID`.
    - Kitchen ticket prints (KOT) and order enters **`PREPARING`** (**"Make now"**) → one-tap **`Ready`** → **`COMPLETED`**.
    - Printed receipt includes a small **Receipt QR token** (valid 48h; OQ-09) for optional retroactive linking & <15-second feedback.
-2. **Offline counter order & KOT printing (D-06):**
-   - When internet drops (60s heartbeat loss or manual offline toggle; OQ-04), online customer ordering pauses automatically.
-   - Barista continues taking counter orders and printing **KOT tickets locally** using the **last synced menu and price version** (`menu_version_id`). Each offline bill carries a client-generated **idempotency key**.
+2. **Offline counter order, PIN unlock & KOT printing (D-06):**
+   - When internet drops (per-cafe heartbeat timeout, default 60s, or manual offline toggle; OQ-04), online customer ordering pauses automatically.
+   - A **previously signed-in billing device** can be unlocked offline using an authorized **staff PIN** (expiry, lockout, and reconnect revocation rules defined in [SYSTEM_ARCHITECTURE.md](SYSTEM_ARCHITECTURE.md) §4.2).
+   - Barista continues taking counter orders and printing **KOT tickets locally** using the **last synced menu and price version** (`menu_version_id`) and a **per-device, per-financial-year consecutive invoice series**. Each offline bill carries a client-generated **idempotency key**.
+   - POS requests persistent browser storage, always shows the **unsynced bill count**, and **warns before logout** if unsynced bills remain.
    - Offline phone capture (if entered) saves locally; no WhatsApp messages fire until back online.
    - Offline payment modes: Cash and cafe UPI (locally verified or `PENDING_VERIFICATION`; OQ-12).
 3. **Reconnect & idempotent sync (D-06):**
@@ -256,7 +258,7 @@ New **advance orders** (pre-arrival, takeaway, direct delivery) are **blocked** 
 | **BR-14** | Direct delivery orders are in scope and always require staff acceptance before preparation. | `HANDOFF.md` §15.1 |
 | **BR-15** | Customers browse without login and verify through WhatsApp when placing self-service orders. | `HANDOFF.md` §15.3 |
 | **BR-16** | Pay at pickup is a per-cafe setting; BR-04, BR-05, and BR-06 still apply regardless of setting. | `HANDOFF.md` §15.4 |
-| **BR-17** | Pre-arrival uses a 5-minute arrival window, optional foreground live location only while the page is open, and an **"I've arrived"** button. Never depend on background GPS. | `HANDOFF.md` §15.5 |
+| **BR-17** | Pre-arrival uses a 5-minute arrival window, optional foreground live location only while the page is open, and an **"I've arrived"** button. Never depend on background GPS. **Stage 1:** live location only shows staff that a customer is approaching; it does **not** change preparation time. | `HANDOFF.md` §15.5 |
 | **BR-18** | Counter billing and KOT printing work offline on the billing device using the last synced menu/price version, then sync idempotently. Server checks menu/price versions on sync and flags mismatches. | `HANDOFF.md` §15.6 |
 | **BR-19** | Online customer ordering pauses automatically while the cafe is offline. | `HANDOFF.md` §15.6 |
 | **BR-20** | Customer segments are mutually exclusive per cafe, evaluated in exact order: **`Regular`** (`>= 4` visits in last 30 days, configurable) → **`New`** (first-ever visit in period) → **`Returning`** (everyone else). Orders by the same customer within **60 minutes** (or same table session) count as **1 visit**. | D-11, `CUSTOMER_INSIGHTS.md` §2 |
@@ -300,7 +302,7 @@ New **advance orders** (pre-arrival, takeaway, direct delivery) are **blocked** 
 | # | Conflict / Tension | Details | Resolution / Status |
 |---|---|---|---|
 | C-01 | **Frontend timing (`§7.4` vs `§15.7`)** | §7 places functional frontend after all backend modules & testing; §15.7 approves plain test screens right after ordering, pre-arrival, and kitchen backend work. | **Resolved:** §15.7 takes precedence. |
-| C-02 | **Full parity vs lean startup (`§9/§13.5` vs `§15.2`)** | §9/§13.5 warn against overengineering; §15.2 sets full Petpooja parity as the goal. | **Resolved via staging:** Stage 1 stays lean for One Bite; full parity is retained across Stages 2–4. |
+| C-02 | **Full parity vs lean startup (`§9/§13.5` vs `§15.2`)** | §9/§13.5 warn against overengineering; §15.2 sets full Petpooja parity as the goal. | **Resolved via staging:** Stage 1 stays lean for the first cafe trial; full parity is retained across Stages 2–4. |
 | C-03 | **Pay-at-pickup OFF + manual UPI (`§6` vs `§15.4`)** | No auto payment confirmation exists yet, so pay-at-pickup OFF requires manual UPI verification per online order. | **Accepted default (OQ-01, configurable):** Hold in `PENDING_ACCEPTANCE` / `PENDING_VERIFICATION` until staff verify. |
 | C-04 | **Counter phone optional vs WhatsApp verification (`§15.3` vs `CUSTOMER_INSIGHTS.md`)** | §15.3 says customers verify through WhatsApp when ordering, while counter billing keeps phone optional. | **Accepted default (OQ-02, configurable):** §15.3 applies to **self-service ordering only**; counter walk-ins stay optional 1-tap phone. |
 | C-05 | **Delivery + unpaid-order block (`§6` vs `§15.1`)** | Clarifies whether direct delivery counts as an advance order blocked by BR-06. | **Accepted default (OQ-03, configurable):** Yes, BR-06 applies to direct delivery (blocking states defined in Section 5.3). |
@@ -320,7 +322,7 @@ New **advance orders** (pre-arrival, takeaway, direct delivery) are **blocked** 
 | **OQ-03** | Direct delivery rules & SLA | Accepted (configurable) | BR-06 applies to delivery. Acceptance SLA warning at **5 min**; auto-expire after **10 min** untouched. Fulfillment uses cafe's own staff/rider in Stage 1. |
 | **OQ-04** | Offline detection & price mismatch sync | Accepted (configurable) | Heartbeat timeout **60s** (or manual toggle) pauses online ordering. Mismatched offline bills are **saved** and flagged for Manager/Owner acknowledgement before day-end close. |
 | **OQ-05** | Suspicious table order & no-show window | Accepted (configurable) | Suspicious: `>= 3` simultaneous unpaid orders within 15 min, or value > **₹2,000**. Pre-arrival no-show grace window: **30 min** past arrival window end before Manager/Owner can cancel (`unpaid_timeout`). |
-| **OQ-06** | **GST configuration (One Bite)** | **UNCONFIRMED — needs CA/accountant** | Placeholder: per-cafe inclusive/exclusive toggle, 5% GST (2.5% CGST + 2.5% SGST). **Must be confirmed by One Bite's accountant before live billing.** |
+| **OQ-06** | **GST configuration & invoice format (per cafe)** | **UNCONFIRMED — needs CA/accountant** | Per-cafe tax setting supporting **tax-inclusive** or **tax-exclusive** menu prices and configurable GST rates/number format. Placeholder default: 5% GST (2.5% CGST + 2.5% SGST). **Must be confirmed by each cafe's accountant before live billing.** |
 | **OQ-07** | **"Regular"** customer threshold | Accepted (configurable) | `>= 4` completed visits in trailing **30 days** (per-cafe setting). |
 | **OQ-08** | Unverified counter phones in segments | Accepted (configurable) | Store as `unverified_counter`; show confidence note & warn Manager if 1 phone appears on `> 5` unrelated bills/day. |
 | **OQ-09** | Receipt QR attribution/feedback window | Accepted (configurable) | Valid for **48 hours** after bill completion. |

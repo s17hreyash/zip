@@ -308,8 +308,8 @@ These 10 capture requirements are reflected in `docs/PRODUCT_REQUIREMENTS.md` (S
 5. **Receipt QR attribution window** — *Default (changeable):* Valid for **48 hours** after bill completion for retroactive linking and feedback.
 6. **Feedback incentive** — *Default (changeable):* **No incentive** in Stage 1 to avoid biasing positive ratings; revisit in Stage 2 loyalty.
 7. **Negative feedback alert routing** — *Default (changeable):* Flag `Not great` / `<= 2 star` feedback at the top of the owner/manager dashboard immediately; instant WhatsApp/push alert deferred until Stage 2.
-8. **Minimum data gates** — *Default (changeable):* Proposed thresholds (`10`, `15`, `20`, `30`, `50`, `100` orders/customers) apply to start; review after the first 2 weeks of the One Bite trial.
+8. **Minimum data gates** — *Default (changeable):* Proposed thresholds (`10`, `15`, `20`, `30`, `50`, `100` orders/customers) apply to start; review after the first 2 weeks of the first cafe trial.
 9. **AI provider & data residency** — *Default (changeable):* No external LLM call in Stage 1; Stage 3 provider choice requires DPDP legal review. **Needs founder decision before Stage 3.**
 10. **Deletion SLA & verification** — *Default (changeable):* Verify deletion requester via WhatsApp OTP/message from the registered number; complete anonymization within **15 days** (well under DPDP Rule 14's 90-day ceiling). **Needs legal/founder confirmation.**
-11. **Customer-facing language** — *Default (changeable):* English first for One Bite trial; Hindi/regional language support for feedback and DPDP notices planned for Stage 2.
+11. **Customer-facing language** — *Default (changeable):* English first for the initial trial; Hindi/regional language support for feedback and DPDP notices planned for Stage 2.
 12. **Consent & WhatsApp manual offers (`HANDOFF.md` §6)** — *Aligned:* Owners send promotional offers manually via WhatsApp **only** to customers with `marketing_opt_in = true`; never export phone numbers to unauthorized staff.
