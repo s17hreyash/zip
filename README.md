@@ -12,10 +12,59 @@ A cafe management, ordering, and customer intelligence platform built for indepe
 
 ## Current Status
 
-- **Phase:** Architecture & planning (**documentation only**).
-- **Implemented:** Nothing yet — no backend code, frontend code, packages, or database schema scaffold exist.
-- **Next step:** Review all Stage 1 architecture docs and approve Milestone 1 (backend foundation) before writing any code.
+- **Phase:** Milestone **M0 (Foundation)** scaffolded; feature modules (M1+) **not implemented yet**.
+- **Implemented:** Fastify app skeleton with `/health/live` & `/health/ready`, Zod env validation, Pino logger with PII redaction, Prisma Stage 1 schema + PostgreSQL migration (composite FKs, `CHECK` constraints, partial unique indexes), and Vitest M0 test suite.
+- **Next step:** Install/start local PostgreSQL (if not yet running), apply the migration to `zip_dev` and `zip_test`, verify all M0 DB acceptance tests pass, then approve Milestone M1.
 - **Development rule:** Build the backend engine first. Plain test screens come right after ordering, pre-arrival, and kitchen backend work (`docs/HANDOFF.md` §15.7). Full frontend, branding, and polish come last.
+
+---
+
+## Local Setup & Test Commands (Milestone M0)
+
+### Prerequisites
+- **Node.js 22+** (tested on v24) and **npm 10+**
+- **PostgreSQL 16+** running locally on port `5432` with two databases:
+  - `zip_dev` (development)
+  - `zip_test` (automated Vitest integration tests — kept strictly separate!)
+
+On Windows, install PostgreSQL 16+ via `winget` (or the official PostgreSQL installer):
+```powershell
+winget install PostgreSQL.PostgreSQL.16
+```
+Then create the two databases using `psql`:
+```sql
+CREATE DATABASE zip_dev;
+CREATE DATABASE zip_test;
+```
+
+### Setup & Run
+```powershell
+# 1. Install locked dependencies
+npm install
+
+# 2. Copy env template and fill in your local PostgreSQL password (never commit .env!)
+Copy-Item .env.example .env
+
+# 3. Generate Prisma client
+npm run prisma:generate
+
+# 4. Apply initial migration to zip_dev
+npm run prisma:migrate:deploy
+
+# 5. Apply initial migration to zip_test
+$env:DATABASE_URL="postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5432/zip_test?schema=public"
+npm run prisma:migrate:deploy
+
+# 6. Typecheck, build, and run ALL M0 acceptance tests
+npm run typecheck
+npm run build
+npm test
+```
+
+Start the dev server:
+```powershell
+npm run dev
+```
 
 ---
 

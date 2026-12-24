@@ -1,0 +1,1150 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums (Stage 1)
+// ---------------------------------------------------------------------------
+
+enum StaffRole {
+  OWNER
+  MANAGER
+  BARISTA_STAFF
+
+  @@map("staff_role")
+}
+
+enum CafeOnlineStatus {
+  ONLINE
+  OFFLINE
+
+  @@map("cafe_online_status")
+}
+
+enum DeviceType {
+  POS_COUNTER
+  KITCHEN_DISPLAY
+  SHARED_POS_KITCHEN
+
+  @@map("device_type")
+}
+
+enum DeviceStatus {
+  ACTIVE
+  REVOKED
+
+  @@map("device_status")
+}
+
+enum PrinterTransport {
+  LAN_TCP
+  USB
+  BLUETOOTH
+  BROWSER_FALLBACK
+
+  @@map("printer_transport")
+}
+
+enum PrinterRole {
+  RECEIPT
+  KOT
+  BOTH
+
+  @@map("printer_role")
+}
+
+enum PrinterSupportStatus {
+  CERTIFIED
+  UNTESTED_FALLBACK
+
+  @@map("printer_support_status")
+}
+
+enum TaxPricingMode {
+  INCLUSIVE
+  EXCLUSIVE
+
+  @@map("tax_pricing_mode")
+}
+
+enum OrderChannel {
+  COUNTER
+  TAKEAWAY
+  TABLE_QR
+  PRE_ARRIVAL
+  DELIVERY
+
+  @@map("order_channel")
+}
+
+// Note: QUEUED intentionally omitted per founder decision D-08.
+enum OrderStatus {
+  PENDING_ACK
+  EXPIRED
+  PENDING_ACCEPTANCE
+  NOT_YET
+  PREPARING
+  READY
+  OUT_FOR_DELIVERY
+  COMPLETED
+  CANCELLED
+  REJECTED
+
+  @@map("order_status")
+}
+
+enum PaymentStatus {
+  UNPAID
+  PENDING_VERIFICATION
+  PARTIALLY_PAID
+  PAID
+  FAILED
+  VOIDED
+  WAIVED
+  REFUND_PENDING
+  REFUNDED
+
+  @@map("payment_status")
+}
+
+enum PaymentMethod {
+  CASH
+  UPI
+
+  @@map("payment_method")
+}
+
+enum DiscountType {
+  FLAT_PAISE
+  PERCENT_BPS
+
+  @@map("discount_type")
+}
+
+enum CancelRejectReason {
+  CUSTOMER_CANCELLED
+  STAFF_REJECTED
+  OUT_OF_STOCK
+  UNPAID_TIMEOUT
+  DELIVERY_UNAVAILABLE
+  CAFE_DEVICE_NO_ACK
+  SPOILAGE
+  OTHER
+
+  @@map("cancel_reject_reason")
+}
+
+enum PhoneVerificationStatus {
+  VERIFIED_WHATSAPP
+  UNVERIFIED_COUNTER
+  ANONYMIZED
+
+  @@map("phone_verification_status")
+}
+
+enum ConsentPurpose {
+  TRANSACTIONAL_WHATSAPP
+  MARKETING_OPT_IN
+  FEEDBACK_CONTACT_OPT_IN
+  LIVE_LOCATION_SESSION
+
+  @@map("consent_purpose")
+}
+
+enum FeedbackRating {
+  POOR
+  OKAY
+  LOVED
+
+  @@map("feedback_rating")
+}
+
+enum SyncBatchStatus {
+  PROCESSING
+  COMPLETED
+  COMPLETED_WITH_FLAGS
+
+  @@map("sync_batch_status")
+}
+
+enum MismatchReason {
+  PRICE_DIFF
+  TAX_DIFF
+  STALE_MENU_VERSION
+  UNKNOWN_MENU_VERSION
+  ITEM_NOT_FOUND
+  DISCOUNT_LIMIT_EXCEEDED
+
+  @@map("mismatch_reason")
+}
+
+enum TableSessionCloseReason {
+  ALL_ORDERS_SETTLED
+  IDLE_TIMEOUT
+  STAFF_CLOSED
+  NEW_SESSION_REPLACED
+
+  @@map("table_session_close_reason")
+}
+
+enum DayEndStatus {
+  OPEN
+  CLOSED
+
+  @@map("day_end_status")
+}
+
+enum NotificationChannel {
+  WHATSAPP
+  WEB_STATUS
+
+  @@map("notification_channel")
+}
+
+enum NotificationStatus {
+  PENDING
+  SENT
+  FAILED
+  DEAD_LETTER
+
+  @@map("notification_status")
+}
+
+enum ErasureStatus {
+  REQUESTED
+  VERIFIED
+  COMPLETED
+  REJECTED
+
+  @@map("erasure_status")
+}
+
+// ---------------------------------------------------------------------------
+// 1. Platform, Cafes, Auth, Devices & Printers
+// ---------------------------------------------------------------------------
+
+model Cafe {
+  id                    String           @id @default(uuid()) @db.Uuid
+  slug                  String           @unique
+  name                  String
+  invoiceCafeCode       String           @map("invoice_cafe_code")
+  timezone              String           @default("Asia/Kolkata")
+  phone                 String?
+  address               String?
+  latitude              Float?
+  longitude             Float?
+  gstin                 String?
+  onlineStatus          CafeOnlineStatus @default(OFFLINE) @map("online_status")
+  lastDeviceHeartbeatAt DateTime?        @map("last_device_heartbeat_at") @db.Timestamptz(6)
+  manualOfflineOverride Boolean          @default(false) @map("manual_offline_override")
+  createdAt             DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt             DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  settings              CafeSettings?
+  operatingHours        CafeOperatingHours[]
+  memberships           CafeMembership[]
+  staffSessions         StaffSession[]
+  passwordResetTokens   PasswordResetToken[]
+  devices               Device[]
+  printers              Printer[]
+  menuVersions          MenuVersion[]
+  menuCategories        MenuCategory[]
+  menuItems             MenuItem[]
+  modifierGroups        ModifierGroup[]
+  modifierOptions       ModifierOption[]
+  itemModifierGroups    MenuItemModifierGroup[]
+  availabilityLogs      MenuAvailabilityLog[]
+  tables                CafeTable[]
+  tableSessions         TableSession[]
+  customers             Customer[]
+  customerSessions      CustomerSession[]
+  otpChallenges         WhatsappOtpChallenge[]
+  consentLogs           ConsentLog[]
+  erasureRequests       DataErasureRequest[]
+  orders                Order[]
+  orderItems            OrderItem[]
+  orderItemModifiers    OrderItemModifier[]
+  preArrivalDetails     PreArrivalDetail[]
+  orderStatusEvents     OrderStatusEvent[]
+  invoiceSeries         InvoiceSeries[]
+  invoices              Invoice[]
+  payments              Payment[]
+  refunds               Refund[]
+  offlineSyncBatches    OfflineSyncBatch[]
+  priceMismatchFlags    PriceMismatchFlag[]
+  dayEndClosings        DayEndClosing[]
+  feedback              Feedback[]
+  notificationOutbox    NotificationOutbox[]
+  auditLogs             AuditLog[]
+
+  @@map("cafes")
+}
+
+model CafeSettings {
+  cafeId                     String         @id @map("cafe_id") @db.Uuid
+  payAtPickupEnabled         Boolean        @default(true) @map("pay_at_pickup_enabled")
+  directDeliveryEnabled      Boolean        @default(false) @map("direct_delivery_enabled")
+  deliveryFeePaise           Int            @default(0) @map("delivery_fee_paise")
+  upiId                      String?        @map("upi_id")
+  upiPayeeName               String?        @map("upi_payee_name")
+  taxEnabled                 Boolean        @default(false) @map("tax_enabled")
+  taxPricingMode             TaxPricingMode @default(INCLUSIVE) @map("tax_pricing_mode")
+  defaultGstBps              Int            @default(500) @map("default_gst_bps")
+  invoiceNumberPattern       String         @default("{CAFE2}{DEV2}/{FY4}/{SEQ6}") @map("invoice_number_pattern")
+  offlineHeartbeatTimeoutSec Int            @default(60) @map("offline_heartbeat_timeout_sec")
+  deviceAckTimeoutSec        Int            @default(60) @map("device_ack_timeout_sec")
+  deliveryAcceptTimeoutSec   Int            @default(600) @map("delivery_accept_timeout_sec")
+  prearrivalPrepBufferMin    Int            @default(2) @map("prearrival_prep_buffer_min")
+  noshowGraceMin             Int            @default(30) @map("noshow_grace_min")
+  tableSessionSettledCloseMin Int           @default(15) @map("table_session_settled_close_min")
+  tableSessionIdleCloseMin   Int            @default(120) @map("table_session_idle_close_min")
+  suspiciousUnpaidOrderLimit Int            @default(3) @map("suspicious_unpaid_order_limit")
+  suspiciousOrderValuePaise  Int            @default(200000) @map("suspicious_order_value_paise")
+  regularVisitThreshold30d   Int            @default(4) @map("regular_visit_threshold_30d")
+  visitGroupingWindowMin     Int            @default(60) @map("visit_grouping_window_min")
+  receiptQrValidHours        Int            @default(48) @map("receipt_qr_valid_hours")
+  offlinePinWindowHours      Int            @default(72) @map("offline_pin_window_hours")
+  offlineIdleLockMin         Int            @default(15) @map("offline_idle_lock_min")
+  counterPhoneWarnPerDay     Int            @default(5) @map("counter_phone_warn_per_day")
+  maxStaffDiscountBps        Int            @default(0) @map("max_staff_discount_bps")
+  maxManagerDiscountBps      Int            @default(1500) @map("max_manager_discount_bps")
+  maxManagerDiscountPaise    Int            @default(50000) @map("max_manager_discount_paise")
+  updatedAt                  DateTime       @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe Cafe @relation(fields: [cafeId], references: [id])
+
+  @@map("cafe_settings")
+}
+
+model CafeOperatingHours {
+  id             String    @id @default(uuid()) @db.Uuid
+  cafeId         String    @map("cafe_id") @db.Uuid
+  dayOfWeek      Int       @map("day_of_week") @db.SmallInt
+  isClosed       Boolean   @default(false) @map("is_closed")
+  openTimeLocal  DateTime? @map("open_time_local") @db.Time(0)
+  closeTimeLocal DateTime? @map("close_time_local") @db.Time(0)
+
+  cafe Cafe @relation(fields: [cafeId], references: [id])
+
+  @@unique([cafeId, dayOfWeek])
+  @@map("cafe_operating_hours")
+}
+
+model User {
+  id              String   @id @default(uuid()) @db.Uuid
+  email           String?  @unique
+  phoneNormalized String?  @unique @map("phone_normalized")
+  fullName        String   @map("full_name")
+  passwordHash    String   @map("password_hash")
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  memberships             CafeMembership[]
+  staffSessions           StaffSession[]
+  resetTokensTarget       PasswordResetToken[]  @relation("ResetTarget")
+  resetTokensIssued       PasswordResetToken[]  @relation("ResetIssuer")
+  publishedMenuVersions   MenuVersion[]
+  availabilityChanges     MenuAvailabilityLog[]
+  ordersCreated           Order[]               @relation("OrderCreator")
+  ordersDiscounted        Order[]               @relation("OrderDiscounter")
+  sessionsDiscounted      TableSession[]        @relation("SessionDiscounter")
+  orderStatusEvents       OrderStatusEvent[]
+  paymentsVerified        Payment[]             @relation("PaymentVerifier")
+  paymentsWaived          Payment[]             @relation("PaymentWaiver")
+  refundsIssued           Refund[]
+  mismatchesAcknowledged  PriceMismatchFlag[]
+  dayEndsClosed           DayEndClosing[]
+  erasureRequestsHandled  DataErasureRequest[]
+  auditLogs               AuditLog[]
+
+  @@map("users")
+}
+
+model CafeMembership {
+  id                         String    @id @default(uuid()) @db.Uuid
+  cafeId                     String    @map("cafe_id") @db.Uuid
+  userId                     String    @map("user_id") @db.Uuid
+  role                       StaffRole
+  permissionsJson            Json      @default("{}") @map("permissions_json")
+  offlinePinEnabled          Boolean   @default(false) @map("offline_pin_enabled")
+  offlinePinHash             String?   @map("offline_pin_hash")
+  pinVersion                 Int       @default(1) @map("pin_version")
+  pinLockedOfflineUntilReset Boolean   @default(false) @map("pin_locked_offline_until_reset")
+  isActive                   Boolean   @default(true) @map("is_active")
+  revokedAt                  DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt                  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe Cafe @relation(fields: [cafeId], references: [id])
+  user User @relation(fields: [userId], references: [id])
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, userId])
+  @@map("cafe_memberships")
+}
+
+model StaffSession {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @map("user_id") @db.Uuid
+  activeCafeId String    @map("active_cafe_id") @db.Uuid
+  tokenHash    String    @unique @map("token_hash")
+  deviceId     String?   @map("device_id") @db.Uuid
+  expiresAt    DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt    DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  lastSeenAt   DateTime  @default(now()) @map("last_seen_at") @db.Timestamptz(6)
+
+  user   User    @relation(fields: [userId], references: [id])
+  cafe   Cafe    @relation(fields: [activeCafeId], references: [id])
+  device Device? @relation(fields: [activeCafeId, deviceId], references: [cafeId, id])
+
+  @@map("staff_sessions")
+}
+
+model PasswordResetToken {
+  id             String    @id @default(uuid()) @db.Uuid
+  userId         String    @map("user_id") @db.Uuid
+  cafeId         String?   @map("cafe_id") @db.Uuid
+  issuedByUserId String?   @map("issued_by_user_id") @db.Uuid
+  tokenHash      String    @unique @map("token_hash")
+  expiresAt      DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt     DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt      DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  user     User  @relation("ResetTarget", fields: [userId], references: [id])
+  issuer   User? @relation("ResetIssuer", fields: [issuedByUserId], references: [id])
+  cafe     Cafe? @relation(fields: [cafeId], references: [id])
+
+  @@map("password_reset_tokens")
+}
+
+model Device {
+  id                       String       @id @default(uuid()) @db.Uuid
+  cafeId                   String       @map("cafe_id") @db.Uuid
+  deviceCode               String       @map("device_code")
+  label                    String
+  deviceType               DeviceType   @map("device_type")
+  osPlatform               String       @map("os_platform")
+  status                   DeviceStatus @default(ACTIVE)
+  isVirtualOnline          Boolean      @default(false) @map("is_virtual_online")
+  lastHeartbeatAt          DateTime?    @map("last_heartbeat_at") @db.Timestamptz(6)
+  lastAuthSyncAt           DateTime?    @map("last_auth_sync_at") @db.Timestamptz(6)
+  lastMenuVersionSynced    Int?         @map("last_menu_version_synced")
+  persistentStorageGranted Boolean?     @map("persistent_storage_granted")
+  revokedAt                DateTime?    @map("revoked_at") @db.Timestamptz(6)
+  createdAt                DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe               Cafe               @relation(fields: [cafeId], references: [id])
+  printers           Printer[]
+  staffSessions      StaffSession[]
+  ordersOriginated   Order[]            @relation("OrderOriginDevice")
+  ordersAcknowledged Order[]            @relation("OrderAckDevice")
+  orderStatusEvents  OrderStatusEvent[]
+  invoiceSeries      InvoiceSeries[]
+  invoices           Invoice[]
+  offlineSyncBatches OfflineSyncBatch[]
+  auditLogs          AuditLog[]
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, deviceCode])
+  @@map("devices")
+}
+
+model Printer {
+  id               String               @id @default(uuid()) @db.Uuid
+  cafeId           String               @map("cafe_id") @db.Uuid
+  deviceId         String               @map("device_id") @db.Uuid
+  name             String
+  printerRole      PrinterRole          @map("printer_role")
+  transport        PrinterTransport
+  connectionTarget String?              @map("connection_target")
+  paperWidthMm     Int                  @default(80) @map("paper_width_mm") @db.SmallInt
+  modelName        String?              @map("model_name")
+  supportStatus    PrinterSupportStatus @default(UNTESTED_FALLBACK) @map("support_status")
+  isActive         Boolean              @default(true) @map("is_active")
+  createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe   Cafe   @relation(fields: [cafeId], references: [id])
+  device Device @relation(fields: [cafeId, deviceId], references: [cafeId, id])
+
+  @@unique([cafeId, id])
+  @@map("printers")
+}
+
+// ---------------------------------------------------------------------------
+// 2. Menu & Versioning
+// ---------------------------------------------------------------------------
+
+model MenuVersion {
+  id                String    @id @default(uuid()) @db.Uuid
+  cafeId            String    @map("cafe_id") @db.Uuid
+  versionNumber     Int       @map("version_number")
+  isPublished       Boolean   @default(false) @map("is_published")
+  snapshotJson      Json      @map("snapshot_json")
+  publishedByUserId String?   @map("published_by_user_id") @db.Uuid
+  publishedAt       DateTime? @map("published_at") @db.Timestamptz(6)
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe             Cafe                @relation(fields: [cafeId], references: [id])
+  publishedBy      User?               @relation(fields: [publishedByUserId], references: [id])
+  orders           Order[]
+  clientMismatches PriceMismatchFlag[] @relation("ClientVersion")
+  serverMismatches PriceMismatchFlag[] @relation("ServerVersion")
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, versionNumber])
+  @@map("menu_versions")
+}
+
+model MenuCategory {
+  id        String   @id @default(uuid()) @db.Uuid
+  cafeId    String   @map("cafe_id") @db.Uuid
+  name      String
+  sortOrder Int      @default(0) @map("sort_order")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe  Cafe       @relation(fields: [cafeId], references: [id])
+  items MenuItem[]
+
+  @@unique([cafeId, id])
+  @@map("menu_categories")
+}
+
+model MenuItem {
+  id             String   @id @default(uuid()) @db.Uuid
+  cafeId         String   @map("cafe_id") @db.Uuid
+  categoryId     String   @map("category_id") @db.Uuid
+  name           String
+  description    String?
+  basePricePaise Int      @map("base_price_paise")
+  gstRateBps     Int?     @map("gst_rate_bps")
+  hsnSacCode     String?  @map("hsn_sac_code")
+  prepTimeMin    Int      @default(5) @map("prep_time_min")
+  isAvailable    Boolean  @default(true) @map("is_available")
+  availableFrom  DateTime @default(now()) @map("available_from") @db.Timestamptz(6)
+  isVeg          Boolean? @map("is_veg")
+  isArchived     Boolean  @default(false) @map("is_archived")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe             Cafe                    @relation(fields: [cafeId], references: [id])
+  category         MenuCategory            @relation(fields: [cafeId, categoryId], references: [cafeId, id])
+  modifierGroups   MenuItemModifierGroup[]
+  availabilityLogs MenuAvailabilityLog[]
+  orderItems       OrderItem[]
+
+  @@unique([cafeId, id])
+  @@map("menu_items")
+}
+
+model ModifierGroup {
+  id         String  @id @default(uuid()) @db.Uuid
+  cafeId     String  @map("cafe_id") @db.Uuid
+  name       String
+  minSelect  Int     @default(0) @map("min_select")
+  maxSelect  Int     @default(1) @map("max_select")
+  isArchived Boolean @default(false) @map("is_archived")
+
+  cafe    Cafe                    @relation(fields: [cafeId], references: [id])
+  options ModifierOption[]
+  items   MenuItemModifierGroup[]
+
+  @@unique([cafeId, id])
+  @@map("modifier_groups")
+}
+
+model ModifierOption {
+  id              String  @id @default(uuid()) @db.Uuid
+  cafeId          String  @map("cafe_id") @db.Uuid
+  groupId         String  @map("group_id") @db.Uuid
+  name            String
+  priceDeltaPaise Int     @default(0) @map("price_delta_paise")
+  isAvailable     Boolean @default(true) @map("is_available")
+  isArchived      Boolean @default(false) @map("is_archived")
+
+  cafe               Cafe                @relation(fields: [cafeId], references: [id])
+  group              ModifierGroup       @relation(fields: [cafeId, groupId], references: [cafeId, id])
+  orderItemModifiers OrderItemModifier[]
+
+  @@unique([cafeId, id])
+  @@map("modifier_options")
+}
+
+model MenuItemModifierGroup {
+  cafeId          String @map("cafe_id") @db.Uuid
+  menuItemId      String @map("menu_item_id") @db.Uuid
+  modifierGroupId String @map("modifier_group_id") @db.Uuid
+  sortOrder       Int    @default(0) @map("sort_order")
+
+  cafe          Cafe          @relation(fields: [cafeId], references: [id])
+  menuItem      MenuItem      @relation(fields: [cafeId, menuItemId], references: [cafeId, id])
+  modifierGroup ModifierGroup @relation(fields: [cafeId, modifierGroupId], references: [cafeId, id])
+
+  @@id([cafeId, menuItemId, modifierGroupId])
+  @@map("menu_item_modifier_groups")
+}
+
+model MenuAvailabilityLog {
+  id              String   @id @default(uuid()) @db.Uuid
+  cafeId          String   @map("cafe_id") @db.Uuid
+  menuItemId      String   @map("menu_item_id") @db.Uuid
+  isAvailable     Boolean  @map("is_available")
+  changedByUserId String?  @map("changed_by_user_id") @db.Uuid
+  changedAt       DateTime @default(now()) @map("changed_at") @db.Timestamptz(6)
+
+  cafe      Cafe     @relation(fields: [cafeId], references: [id])
+  menuItem  MenuItem @relation(fields: [cafeId, menuItemId], references: [cafeId, id])
+  changedBy User?    @relation(fields: [changedByUserId], references: [id])
+
+  @@index([cafeId, menuItemId, changedAt])
+  @@map("menu_availability_logs")
+}
+
+// ---------------------------------------------------------------------------
+// 3. Tables, Customers, Consent & Erasure
+// ---------------------------------------------------------------------------
+
+model CafeTable {
+  id          String  @id @default(uuid()) @db.Uuid
+  cafeId      String  @map("cafe_id") @db.Uuid
+  tableLabel  String  @map("table_label")
+  qrTokenHash String  @unique @map("qr_token_hash")
+  isActive    Boolean @default(true) @map("is_active")
+
+  cafe     Cafe           @relation(fields: [cafeId], references: [id])
+  sessions TableSession[]
+  orders   Order[]
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, tableLabel])
+  @@map("cafe_tables")
+}
+
+model TableSession {
+  id                      String                   @id @default(uuid()) @db.Uuid
+  cafeId                  String                   @map("cafe_id") @db.Uuid
+  tableId                 String                   @map("table_id") @db.Uuid
+  openedAt                DateTime                 @default(now()) @map("opened_at") @db.Timestamptz(6)
+  lastActivityAt          DateTime                 @default(now()) @map("last_activity_at") @db.Timestamptz(6)
+  paymentStatus           PaymentStatus            @default(UNPAID) @map("payment_status")
+  discountType            DiscountType?            @map("discount_type")
+  discountValue           Int?                     @map("discount_value")
+  discountPaise           Int                      @default(0) @map("discount_paise")
+  discountReason          String?                  @map("discount_reason")
+  discountAppliedByUserId String?                  @map("discount_applied_by_user_id") @db.Uuid
+  closedAt                DateTime?                @map("closed_at") @db.Timestamptz(6)
+  closedReason            TableSessionCloseReason? @map("closed_reason")
+
+  cafe              Cafe      @relation(fields: [cafeId], references: [id])
+  table             CafeTable @relation(fields: [cafeId, tableId], references: [cafeId, id])
+  discountAppliedBy User?     @relation("SessionDiscounter", fields: [discountAppliedByUserId], references: [id])
+  orders            Order[]
+  invoices          Invoice[]
+  payments          Payment[]
+
+  @@unique([cafeId, id])
+  @@map("table_sessions")
+}
+
+model Customer {
+  id                      String                  @id @default(uuid()) @db.Uuid
+  cafeId                  String                  @map("cafe_id") @db.Uuid
+  phoneNormalized         String?                 @map("phone_normalized")
+  displayName             String?                 @map("display_name")
+  phoneVerificationStatus PhoneVerificationStatus @map("phone_verification_status")
+  firstVerifiedAt         DateTime?               @map("first_verified_at") @db.Timestamptz(6)
+  firstCompletedVisitAt   DateTime?               @map("first_completed_visit_at") @db.Timestamptz(6)
+  erasedAt                DateTime?               @map("erased_at") @db.Timestamptz(6)
+  createdAt               DateTime                @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime                @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe            Cafe                 @relation(fields: [cafeId], references: [id])
+  sessions        CustomerSession[]
+  consentLogs     ConsentLog[]
+  erasureRequests DataErasureRequest[]
+  orders          Order[]
+  feedback        Feedback[]
+
+  @@unique([cafeId, id])
+  @@map("customers")
+}
+
+model CustomerSession {
+  id         String    @id @default(uuid()) @db.Uuid
+  cafeId     String    @map("cafe_id") @db.Uuid
+  customerId String    @map("customer_id") @db.Uuid
+  tokenHash  String    @unique @map("token_hash")
+  expiresAt  DateTime  @map("expires_at") @db.Timestamptz(6)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(6)
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe     Cafe     @relation(fields: [cafeId], references: [id])
+  customer Customer @relation(fields: [cafeId, customerId], references: [cafeId, id])
+
+  @@map("customer_sessions")
+}
+
+model WhatsappOtpChallenge {
+  id              String    @id @default(uuid()) @db.Uuid
+  cafeId          String    @map("cafe_id") @db.Uuid
+  phoneNormalized String    @map("phone_normalized")
+  otpHash         String    @map("otp_hash")
+  attempts        Int       @default(0) @db.SmallInt
+  expiresAt       DateTime  @map("expires_at") @db.Timestamptz(6)
+  consumedAt      DateTime? @map("consumed_at") @db.Timestamptz(6)
+  createdAt       DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe Cafe @relation(fields: [cafeId], references: [id])
+
+  @@index([cafeId, phoneNormalized, createdAt])
+  @@map("whatsapp_otp_challenges")
+}
+
+model ConsentLog {
+  id            String         @id @default(uuid()) @db.Uuid
+  cafeId        String         @map("cafe_id") @db.Uuid
+  customerId    String         @map("customer_id") @db.Uuid
+  purpose       ConsentPurpose
+  granted       Boolean
+  noticeVersion String         @map("notice_version")
+  source        String
+  recordedAt    DateTime       @default(now()) @map("recorded_at") @db.Timestamptz(6)
+
+  cafe     Cafe     @relation(fields: [cafeId], references: [id])
+  customer Customer @relation(fields: [cafeId, customerId], references: [cafeId, id])
+
+  @@index([cafeId, customerId, purpose, recordedAt])
+  @@map("consent_logs")
+}
+
+model DataErasureRequest {
+  id              String        @id @default(uuid()) @db.Uuid
+  cafeId          String        @map("cafe_id") @db.Uuid
+  customerId      String        @map("customer_id") @db.Uuid
+  status          ErasureStatus @default(REQUESTED)
+  verifiedVia     String?       @map("verified_via")
+  requestedAt     DateTime      @default(now()) @map("requested_at") @db.Timestamptz(6)
+  completedAt     DateTime?     @map("completed_at") @db.Timestamptz(6)
+  handledByUserId String?       @map("handled_by_user_id") @db.Uuid
+  notes           String?
+
+  cafe      Cafe     @relation(fields: [cafeId], references: [id])
+  customer  Customer @relation(fields: [cafeId, customerId], references: [cafeId, id])
+  handledBy User?    @relation(fields: [handledByUserId], references: [id])
+
+  @@map("data_erasure_requests")
+}
+
+// ---------------------------------------------------------------------------
+// 4. Orders, Snapshots, Pre-Arrival & Kitchen
+// ---------------------------------------------------------------------------
+
+model Order {
+  id                      String              @id @default(uuid()) @db.Uuid
+  cafeId                  String              @map("cafe_id") @db.Uuid
+  businessDate            DateTime            @map("business_date") @db.Date
+  orderNumber             String              @map("order_number")
+  channel                 OrderChannel
+  orderStatus             OrderStatus         @map("order_status")
+  paymentStatus           PaymentStatus       @default(UNPAID) @map("payment_status")
+  customerId              String?             @map("customer_id") @db.Uuid
+  tableId                 String?             @map("table_id") @db.Uuid
+  tableSessionId          String?             @map("table_session_id") @db.Uuid
+  originDeviceId          String?             @map("origin_device_id") @db.Uuid
+  ackDeviceId             String?             @map("ack_device_id") @db.Uuid
+  menuVersionId           String?             @map("menu_version_id") @db.Uuid
+  clientMenuVersionNumber Int?                @map("client_menu_version_number")
+  idempotencyKey          String              @map("idempotency_key") @db.Uuid
+  trackingTokenHash       String?             @unique @map("tracking_token_hash")
+  receiptQrTokenHash      String?             @unique @map("receipt_qr_token_hash")
+  subtotalPaise           Int                 @map("subtotal_paise")
+  discountType            DiscountType?       @map("discount_type")
+  discountValue           Int?                @map("discount_value")
+  discountPaise           Int                 @default(0) @map("discount_paise")
+  discountReason          String?             @map("discount_reason")
+  discountAppliedByUserId String?             @map("discount_applied_by_user_id") @db.Uuid
+  deliveryFeePaise        Int                 @default(0) @map("delivery_fee_paise")
+  taxTotalPaise           Int                 @default(0) @map("tax_total_paise")
+  totalPaise              Int                 @map("total_paise")
+  taxPricingModeSnapshot  TaxPricingMode      @map("tax_pricing_mode_snapshot")
+  isSuspiciousFlagged     Boolean             @default(false) @map("is_suspicious_flagged")
+  isFirstTimeOrder        Boolean             @default(false) @map("is_first_time_order")
+  createdOffline          Boolean             @default(false) @map("created_offline")
+  createdByUserId         String?             @map("created_by_user_id") @db.Uuid
+  createdByRevokedStaff   Boolean             @default(false) @map("created_by_revoked_staff")
+  deliveryAddress         String?             @map("delivery_address")
+  deliveryLandmark        String?             @map("delivery_landmark")
+  customerNote            String?             @map("customer_note")
+  cancelRejectReason      CancelRejectReason? @map("cancel_reject_reason")
+  cancelRejectNote        String?             @map("cancel_reject_note")
+  ackDeadlineAt           DateTime?           @map("ack_deadline_at") @db.Timestamptz(6)
+  deviceAcknowledgedAt    DateTime?           @map("device_acknowledged_at") @db.Timestamptz(6)
+  confirmedAt             DateTime?           @map("confirmed_at") @db.Timestamptz(6)
+  promisedReadyAt         DateTime?           @map("promised_ready_at") @db.Timestamptz(6)
+  preparingStartedAt      DateTime?           @map("preparing_started_at") @db.Timestamptz(6)
+  readyAt                 DateTime?           @map("ready_at") @db.Timestamptz(6)
+  completedAt             DateTime?           @map("completed_at") @db.Timestamptz(6)
+  createdAt               DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt               DateTime            @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe              Cafe               @relation(fields: [cafeId], references: [id])
+  customer          Customer?          @relation(fields: [cafeId, customerId], references: [cafeId, id])
+  table             CafeTable?         @relation(fields: [cafeId, tableId], references: [cafeId, id])
+  tableSession      TableSession?      @relation(fields: [cafeId, tableSessionId], references: [cafeId, id])
+  originDevice      Device?            @relation("OrderOriginDevice", fields: [cafeId, originDeviceId], references: [cafeId, id])
+  ackDevice         Device?            @relation("OrderAckDevice", fields: [cafeId, ackDeviceId], references: [cafeId, id])
+  menuVersion       MenuVersion?       @relation(fields: [cafeId, menuVersionId], references: [cafeId, id])
+  createdBy         User?              @relation("OrderCreator", fields: [createdByUserId], references: [id])
+  discountAppliedBy User?              @relation("OrderDiscounter", fields: [discountAppliedByUserId], references: [id])
+  items             OrderItem[]
+  preArrivalDetail  PreArrivalDetail?
+  statusEvents      OrderStatusEvent[]
+  invoices          Invoice[]
+  payments          Payment[]
+  priceMismatchFlag PriceMismatchFlag?
+  feedback          Feedback[]
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, idempotencyKey])
+  @@unique([cafeId, businessDate, orderNumber])
+  @@index([cafeId, orderStatus, createdAt])
+  @@index([cafeId, customerId, completedAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id                     String  @id @default(uuid()) @db.Uuid
+  cafeId                 String  @map("cafe_id") @db.Uuid
+  orderId                String  @map("order_id") @db.Uuid
+  menuItemId             String? @map("menu_item_id") @db.Uuid
+  itemNameSnapshot       String  @map("item_name_snapshot")
+  unitPricePaiseSnapshot Int     @map("unit_price_paise_snapshot")
+  quantity               Int
+  modifiersTotalPaise    Int     @default(0) @map("modifiers_total_paise")
+  lineDiscountPaise      Int     @default(0) @map("line_discount_paise")
+  taxRateBpsSnapshot     Int     @map("tax_rate_bps_snapshot")
+  cgstPaiseSnapshot      Int     @default(0) @map("cgst_paise_snapshot")
+  sgstPaiseSnapshot      Int     @default(0) @map("sgst_paise_snapshot")
+  hsnSacSnapshot         String? @map("hsn_sac_snapshot")
+  lineTotalPaise         Int     @map("line_total_paise")
+  prepTimeMinSnapshot    Int     @map("prep_time_min_snapshot")
+  itemNote               String? @map("item_note")
+
+  cafe      Cafe                @relation(fields: [cafeId], references: [id])
+  order     Order               @relation(fields: [cafeId, orderId], references: [cafeId, id])
+  menuItem  MenuItem?           @relation(fields: [cafeId, menuItemId], references: [cafeId, id])
+  modifiers OrderItemModifier[]
+
+  @@unique([cafeId, id])
+  @@map("order_items")
+}
+
+model OrderItemModifier {
+  id                      String  @id @default(uuid()) @db.Uuid
+  cafeId                  String  @map("cafe_id") @db.Uuid
+  orderItemId             String  @map("order_item_id") @db.Uuid
+  modifierOptionId        String? @map("modifier_option_id") @db.Uuid
+  groupNameSnapshot       String  @map("group_name_snapshot")
+  optionNameSnapshot      String  @map("option_name_snapshot")
+  priceDeltaPaiseSnapshot Int     @default(0) @map("price_delta_paise_snapshot")
+
+  cafe           Cafe            @relation(fields: [cafeId], references: [id])
+  orderItem      OrderItem       @relation(fields: [cafeId, orderItemId], references: [cafeId, id])
+  modifierOption ModifierOption? @relation(fields: [cafeId, modifierOptionId], references: [cafeId, id])
+
+  @@map("order_item_modifiers")
+}
+
+model PreArrivalDetail {
+  orderId              String    @id @map("order_id") @db.Uuid
+  cafeId               String    @map("cafe_id") @db.Uuid
+  arrivalWindowStart   DateTime  @map("arrival_window_start") @db.Timestamptz(6)
+  arrivalWindowEnd     DateTime  @map("arrival_window_end") @db.Timestamptz(6)
+  scheduledPrepAt      DateTime  @map("scheduled_prep_at") @db.Timestamptz(6)
+  liveLocationOptedIn  Boolean   @default(false) @map("live_location_opted_in")
+  isApproaching        Boolean   @default(false) @map("is_approaching")
+  approxDistanceMeters Int?      @map("approx_distance_meters")
+  lastLocationPingAt   DateTime? @map("last_location_ping_at") @db.Timestamptz(6)
+  customerArrivedAt    DateTime? @map("customer_arrived_at") @db.Timestamptz(6)
+
+  cafe  Cafe  @relation(fields: [cafeId], references: [id])
+  order Order @relation(fields: [cafeId, orderId], references: [cafeId, id])
+
+  @@unique([cafeId, orderId])
+  @@index([scheduledPrepAt])
+  @@map("pre_arrival_details")
+}
+
+model OrderStatusEvent {
+  id          BigInt       @id @default(autoincrement())
+  cafeId      String       @map("cafe_id") @db.Uuid
+  orderId     String       @map("order_id") @db.Uuid
+  fromStatus  OrderStatus? @map("from_status")
+  toStatus    OrderStatus  @map("to_status")
+  actorType   String       @map("actor_type")
+  actorUserId String?      @map("actor_user_id") @db.Uuid
+  deviceId    String?      @map("device_id") @db.Uuid
+  reason      String?
+  createdAt   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe   Cafe    @relation(fields: [cafeId], references: [id])
+  order  Order   @relation(fields: [cafeId, orderId], references: [cafeId, id])
+  actor  User?   @relation(fields: [actorUserId], references: [id])
+  device Device? @relation(fields: [cafeId, deviceId], references: [cafeId, id])
+
+  @@index([cafeId, id])
+  @@map("order_status_events")
+}
+
+// ---------------------------------------------------------------------------
+// 5. Invoice Series, Invoices, Payments, Refunds, Offline Sync & Day-End
+// ---------------------------------------------------------------------------
+
+model InvoiceSeries {
+  id                 String   @id @default(uuid()) @db.Uuid
+  cafeId             String   @map("cafe_id") @db.Uuid
+  deviceId           String   @map("device_id") @db.Uuid
+  financialYear      String   @map("financial_year")
+  prefix             String
+  lastSequenceNumber Int      @default(0) @map("last_sequence_number")
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt          DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe     Cafe      @relation(fields: [cafeId], references: [id])
+  device   Device    @relation(fields: [cafeId, deviceId], references: [cafeId, id])
+  invoices Invoice[]
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, deviceId, financialYear])
+  @@map("invoice_series")
+}
+
+model Invoice {
+  id                 String   @id @default(uuid()) @db.Uuid
+  cafeId             String   @map("cafe_id") @db.Uuid
+  orderId            String?  @map("order_id") @db.Uuid
+  tableSessionId     String?  @map("table_session_id") @db.Uuid
+  invoiceSeriesId    String   @map("invoice_series_id") @db.Uuid
+  deviceId           String   @map("device_id") @db.Uuid
+  gstin              String?
+  financialYear      String   @map("financial_year")
+  sequenceNumber     Int      @map("sequence_number")
+  invoiceNumber      String   @map("invoice_number")
+  taxableAmountPaise Int      @map("taxable_amount_paise")
+  discountPaise      Int      @default(0) @map("discount_paise")
+  cgstPaise          Int      @default(0) @map("cgst_paise")
+  sgstPaise          Int      @default(0) @map("sgst_paise")
+  totalPaise         Int      @map("total_paise")
+  issuedAt           DateTime @map("issued_at") @db.Timestamptz(6)
+  createdAt          DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe          Cafe          @relation(fields: [cafeId], references: [id])
+  order         Order?        @relation(fields: [cafeId, orderId], references: [cafeId, id])
+  tableSession  TableSession? @relation(fields: [cafeId, tableSessionId], references: [cafeId, id])
+  invoiceSeries InvoiceSeries @relation(fields: [cafeId, invoiceSeriesId], references: [cafeId, id])
+  device        Device        @relation(fields: [cafeId, deviceId], references: [cafeId, id])
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, deviceId, financialYear, sequenceNumber])
+  @@unique([cafeId, invoiceNumber])
+  @@map("invoices")
+}
+
+model Payment {
+  id               String        @id @default(uuid()) @db.Uuid
+  cafeId           String        @map("cafe_id") @db.Uuid
+  orderId          String?       @map("order_id") @db.Uuid
+  tableSessionId   String?       @map("table_session_id") @db.Uuid
+  method           PaymentMethod
+  status           PaymentStatus
+  amountPaise      Int           @map("amount_paise")
+  upiReference     String?       @map("upi_reference")
+  verifiedByUserId String?       @map("verified_by_user_id") @db.Uuid
+  verifiedAt       DateTime?     @map("verified_at") @db.Timestamptz(6)
+  waivedByUserId   String?       @map("waived_by_user_id") @db.Uuid
+  waivedReason     String?       @map("waived_reason")
+  waivedAt         DateTime?     @map("waived_at") @db.Timestamptz(6)
+  createdAt        DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime      @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe         Cafe          @relation(fields: [cafeId], references: [id])
+  order        Order?        @relation(fields: [cafeId, orderId], references: [cafeId, id])
+  tableSession TableSession? @relation(fields: [cafeId, tableSessionId], references: [cafeId, id])
+  verifiedBy   User?         @relation("PaymentVerifier", fields: [verifiedByUserId], references: [id])
+  waivedBy     User?         @relation("PaymentWaiver", fields: [waivedByUserId], references: [id])
+  refunds      Refund[]
+
+  @@unique([cafeId, id])
+  @@map("payments")
+}
+
+model Refund {
+  id               String        @id @default(uuid()) @db.Uuid
+  cafeId           String        @map("cafe_id") @db.Uuid
+  paymentId        String        @map("payment_id") @db.Uuid
+  amountPaise      Int           @map("amount_paise")
+  method           PaymentMethod
+  reference        String?
+  reason           String
+  refundedByUserId String        @map("refunded_by_user_id") @db.Uuid
+  refundedAt       DateTime      @default(now()) @map("refunded_at") @db.Timestamptz(6)
+
+  cafe       Cafe    @relation(fields: [cafeId], references: [id])
+  payment    Payment @relation(fields: [cafeId, paymentId], references: [cafeId, id])
+  refundedBy User    @relation(fields: [refundedByUserId], references: [id])
+
+  @@map("refunds")
+}
+
+model OfflineSyncBatch {
+  id                  String          @id @default(uuid()) @db.Uuid
+  cafeId              String          @map("cafe_id") @db.Uuid
+  deviceId            String          @map("device_id") @db.Uuid
+  batchIdempotencyKey String          @map("batch_idempotency_key") @db.Uuid
+  billsReceived       Int             @default(0) @map("bills_received")
+  billsDeduped        Int             @default(0) @map("bills_deduped")
+  billsFlagged        Int             @default(0) @map("bills_flagged")
+  status              SyncBatchStatus
+  uploadedAt          DateTime        @default(now()) @map("uploaded_at") @db.Timestamptz(6)
+
+  cafe       Cafe                @relation(fields: [cafeId], references: [id])
+  device     Device              @relation(fields: [cafeId, deviceId], references: [cafeId, id])
+  mismatches PriceMismatchFlag[]
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, batchIdempotencyKey])
+  @@map("offline_sync_batches")
+}
+
+model PriceMismatchFlag {
+  id                     String         @id @default(uuid()) @db.Uuid
+  cafeId                 String         @map("cafe_id") @db.Uuid
+  orderId                String         @map("order_id") @db.Uuid
+  syncBatchId            String         @map("sync_batch_id") @db.Uuid
+  clientMenuVersionId    String?        @map("client_menu_version_id") @db.Uuid
+  clientMenuVersionNumber Int?          @map("client_menu_version_number")
+  serverMenuVersionId    String         @map("server_menu_version_id") @db.Uuid
+  mismatchReason         MismatchReason @map("mismatch_reason")
+  billedTotalPaise       Int            @map("billed_total_paise")
+  expectedTotalPaise     Int            @map("expected_total_paise")
+  diffDetailsJson        Json           @map("diff_details_json")
+  acknowledgedByUserId   String?        @map("acknowledged_by_user_id") @db.Uuid
+  acknowledgedNote       String?        @map("acknowledged_note")
+  acknowledgedAt         DateTime?      @map("acknowledged_at") @db.Timestamptz(6)
+  createdAt              DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe              Cafe             @relation(fields: [cafeId], references: [id])
+  order             Order            @relation(fields: [cafeId, orderId], references: [cafeId, id])
+  syncBatch         OfflineSyncBatch @relation(fields: [cafeId, syncBatchId], references: [cafeId, id])
+  clientMenuVersion MenuVersion?     @relation("ClientVersion", fields: [cafeId, clientMenuVersionId], references: [cafeId, id])
+  serverMenuVersion MenuVersion      @relation("ServerVersion", fields: [cafeId, serverMenuVersionId], references: [cafeId, id])
+  acknowledgedBy    User?            @relation(fields: [acknowledgedByUserId], references: [id])
+
+  @@unique([cafeId, orderId])
+  @@map("price_mismatch_flags")
+}
+
+model DayEndClosing {
+  id                          String       @id @default(uuid()) @db.Uuid
+  cafeId                      String       @map("cafe_id") @db.Uuid
+  businessDate                DateTime     @map("business_date") @db.Date
+  status                      DayEndStatus @default(OPEN)
+  expectedCashPaise           Int          @default(0) @map("expected_cash_paise")
+  countedCashPaise            Int?         @map("counted_cash_paise")
+  cashVariancePaise           Int?         @map("cash_variance_paise")
+  expectedUpiPaise            Int          @default(0) @map("expected_upi_paise")
+  totalSalesPaise             BigInt       @default(0) @map("total_sales_paise")
+  totalTaxPaise               BigInt       @default(0) @map("total_tax_paise")
+  totalRefundsPaise           Int          @default(0) @map("total_refunds_paise")
+  totalWaivedPaise            Int          @default(0) @map("total_waived_paise")
+  unsyncedBillsReportedCount  Int          @default(0) @map("unsynced_bills_reported_count")
+  unacknowledgedMismatchCount Int          @default(0) @map("unacknowledged_mismatch_count")
+  unclosedOrdersCount         Int          @default(0) @map("unclosed_orders_count")
+  unsettledSessionsCount      Int          @default(0) @map("unsettled_sessions_count")
+  overrideReason              String?      @map("override_reason")
+  closedByUserId              String?      @map("closed_by_user_id") @db.Uuid
+  closedAt                    DateTime?    @map("closed_at") @db.Timestamptz(6)
+  notes                       String?
+  createdAt                   DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe     Cafe  @relation(fields: [cafeId], references: [id])
+  closedBy User? @relation(fields: [closedByUserId], references: [id])
+
+  @@unique([cafeId, businessDate])
+  @@map("day_end_closings")
+}
+
+// ---------------------------------------------------------------------------
+// 6. Feedback, Notification Outbox & Audit Log
+// ---------------------------------------------------------------------------
+
+model Feedback {
+  id              String         @id @default(uuid()) @db.Uuid
+  cafeId          String         @map("cafe_id") @db.Uuid
+  orderId         String?        @map("order_id") @db.Uuid
+  customerId      String?        @map("customer_id") @db.Uuid
+  isVerifiedOrder Boolean        @default(false) @map("is_verified_order")
+  rating          FeedbackRating
+  tags            String[]       @default([])
+  suggestionText  String?        @map("suggestion_text")
+  createdAt       DateTime       @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe     Cafe      @relation(fields: [cafeId], references: [id])
+  order    Order?    @relation(fields: [cafeId, orderId], references: [cafeId, id])
+  customer Customer? @relation(fields: [cafeId, customerId], references: [cafeId, id])
+
+  @@map("feedback")
+}
+
+model NotificationOutbox {
+  id                String              @id @default(uuid()) @db.Uuid
+  cafeId            String              @map("cafe_id") @db.Uuid
+  channel           NotificationChannel
+  templateKey       String              @map("template_key")
+  recipientPhone    String?             @map("recipient_phone")
+  payloadJson       Json                @map("payload_json")
+  status            NotificationStatus  @default(PENDING)
+  attempts          Int                 @default(0) @db.SmallInt
+  nextAttemptAt     DateTime            @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  providerMessageId String?             @map("provider_message_id")
+  lastError         String?             @map("last_error")
+  createdAt         DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  sentAt            DateTime?           @map("sent_at") @db.Timestamptz(6)
+
+  cafe Cafe @relation(fields: [cafeId], references: [id])
+
+  @@index([status, nextAttemptAt])
+  @@map("notification_outbox")
+}
+
+model AuditLog {
+  id           BigInt   @id @default(autoincrement())
+  cafeId       String   @map("cafe_id") @db.Uuid
+  actorUserId  String?  @map("actor_user_id") @db.Uuid
+  actorRole    String?  @map("actor_role")
+  deviceId     String?  @map("device_id") @db.Uuid
+  action       String
+  entityType   String   @map("entity_type")
+  entityId     String?  @map("entity_id") @db.Uuid
+  reason       String?
+  metadataJson Json     @default("{}") @map("metadata_json")
+  createdAt    DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe   Cafe    @relation(fields: [cafeId], references: [id])
+  actor  User?   @relation(fields: [actorUserId], references: [id])
+  device Device? @relation(fields: [cafeId, deviceId], references: [cafeId, id])
+
+  @@index([cafeId, createdAt(sort: Desc)])
+  @@index([cafeId, entityType, entityId])
+  @@map("audit_logs")
+}
