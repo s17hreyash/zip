@@ -25,9 +25,9 @@ For every unique identified customer who has at least 1 completed visit in the s
 
 | Check Order | Segment | Exact Definition | Example / Notes |
 |---|---|---|---|
-| **1** | **New** | First-ever completed visit falls within the selected reporting period **AND** total lifetime completed visits so far `== 1`. | A customer visiting for the very first time this month and not yet back. |
-| **2** | **Regular** | `>= 4` completed visits in the trailing **30 days** *(per-cafe configurable; default = `4` visits — Changeable Proposal)*. | Evaluated *after* New, so someone with 4+ visits in their first 30 days is classified as **Regular**. |
-| **3** | **Returning** | **Everyone else** (i.e., any identified customer active in the period who is neither `New` nor `Regular`). | Covers customers with 2–3 visits in 30 days, or a past customer returning after >30 days. |
+| **1** | **Regular** | `>= 4` completed visits in the trailing **30 days** *(per-cafe configurable; default = `4` visits)*. | Checked **first**: anyone with 4+ visits in the last 30 days is always **Regular**, even if their first visit was in this period. |
+| **2** | **New** | First-ever completed visit falls within the selected reporting period *(and not already matched as `Regular`)*. | A first-time visitor with 1–3 visits inside their opening period. |
+| **3** | **Returning** | **Everyone else** (i.e., any identified customer active in the period who is neither `Regular` nor `New`). | Covers past customers with 1–3 visits in 30 days whose first visit was before the period. |
 | *(Optional sub-label)* | **At-Risk / Lapsed** | Previously `Returning` or `Regular`, with **no completed visit in the last 30 days** (at-risk) or **60 days** (lapsed). | Helpful for win-back actions in Stage 2 CRM; shown separately so the primary 3-way split always sums to 100%. |
 | *(Excluded)* | **Unidentified** | Completed order with **no linked customer phone/ID** (e.g., quick cash/UPI counter walk-in where phone was skipped). | **Excluded** from customer count, visit frequency, and retention denominators; shown separately in Metric #1. |
 
@@ -54,9 +54,9 @@ All metrics default to a selectable date range (e.g., Last 7 / 30 / 90 days) unl
 #### Metric 2 — New vs Returning vs Regular Customers
 - **Label:** `Observed Fact` *(using approved segment definitions)*
 - **Owner question:** *"Who is visiting me right now — mostly first-timers, occasional visitors, or regulars?"*
-- **Exact calculation:** Over **unique identified customers** with at least 1 completed **visit** (60-minute grouping rule) in the selected period, evaluated strictly in order **`New` → `Regular` → `Returning`** (Section 2):
-  - `New % = (Unique New customers in period / Total unique identified customers in period) × 100`
+- **Exact calculation:** Over **unique identified customers** with at least 1 completed **visit** (60-minute grouping rule) in the selected period, evaluated strictly in order **`Regular` → `New` → `Returning`** (Section 2):
   - `Regular % = (Unique Regular customers in period / Total unique identified customers in period) × 100`
+  - `New % = (Unique New customers in period / Total unique identified customers in period) × 100`
   - `Returning % = (Unique Returning customers in period / Total unique identified customers in period) × 100`
   (Also display raw counts and an info badge: *"Based on X% of orders with an identified customer."*)
 - **Data required & capture moment:** `order.customer_id`, `order.completed_at`, `order.status` (per-cafe history across all time for prior-visit check). Captured at **order completion** once customer identity is linked (WhatsApp verification for online/QR/delivery, optional phone at counter).
