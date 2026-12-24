@@ -256,12 +256,14 @@ POS / Kitchen App
 Indian GST Rule 46(b) requires consecutive, unique tax invoice numbers per financial year (April 1 – March 31) with **no gaps or collisions** — which breaks if two offline devices share one counter!
 
 - **Strategy:** Assign every billing device (`devices`) a **separate consecutive invoice series** scoped by `(cafe_id, device_id, financial_year)`.
-  - Example format *(per-cafe configurable pattern)*: `<CAFE_CODE>/<DEV_CODE>/<FY>/<SEQ>` — e.g., `OB1/D1/2627/0001` (≤ 16 characters — **watch GST max 16-character limit!**).
-  - **Indian Financial Year (`FY`):** `Apr 1 – Mar 31` in cafe timezone (`Asia/Kolkata`), e.g., `2026-27` (compact `2627`).
-- **No collisions:** Different devices hold distinct `device_code`s (`D1`, `D2`, ...), so offline bills created simultaneously on two devices can **never** collide on sync. Online self-service orders use a dedicated server-side virtual series (`WEB`).
+  - **16-character format *(per-cafe configurable; CA to confirm)*:** **`{CAFE2}{DEV2}/{FY4}/{SEQ6}`** — e.g., `A1D1/2627/000001` through `A1D1/2627/999999` (`2 + 2 + 1 + 4 + 1 + 6 = 16` characters exact max under Indian GST Rule 46(b)!).
+  - **Code validation:** `CAFE2` (`^[A-Z0-9]{2}$`, **unique across cafes sharing the same `gstin`**); `DEV2` (`^[A-Z0-9]{2}$`, unique per cafe, e.g., `D1`, `D2`, `WB` for online virtual series); `FY4` (`^\d{4}$`, e.g., `'2627'` for `Apr 1, 2026 – Mar 31, 2027`); `SEQ6` (`000001`..`999999`).
+  - **Kitchen order numbers while offline:** Separate device-scoped daily number **`{DEV2}-{DAILY_SEQ}`** (e.g., `D1-001`, `D2-001`, `WB-001`), unique per `(cafe_id, business_date, order_number)` so offline devices never collide!
+- **No collisions:** Different devices hold distinct `device_code`s (`D1`, `D2`, ...), and cafes sharing a GSTIN hold distinct `invoice_cafe_code`s (`A1`, `A2`), so invoices can **never** collide across devices or outlets under one GSTIN.
 - **No gaps:** Each device stores `next_sequence` in IndexedDB and increments it inside the **same IndexedDB transaction** that persists the bill (before printing). Re-tries carry the exact same `idempotency_key` and `invoice_number`, so sync never skips or duplicates a number.
-- **Database uniqueness:** PostgreSQL enforces `UNIQUE (cafe_id, device_id, financial_year, sequence_number)` and `UNIQUE (cafe_id, invoice_number)`.
-- **Device wipe / replacement recovery:** If a billing device loses local IndexedDB storage before syncing (hardware failure/browser wipe), **do NOT reuse its old `device_code`** — revoke the lost device and provision a **new `device_code`** (`D3`) starting at `1` so sequences never collide with any unrecovered bills.
+- **Unknown menu version on sync:** If an offline bill references a `menu_version_id` the server does not recognize (or `null`), the server **never rejects the bill** — it persists the bill with `menu_version_id = NULL` and records a `price_mismatch_flags` row (`UNKNOWN_MENU_VERSION`) for Manager/Owner review.
+- **Database uniqueness:** PostgreSQL enforces `CHECK (length(invoice_number) <= 16)`, `UNIQUE (cafe_id, device_id, financial_year, sequence_number)`, `UNIQUE (cafe_id, invoice_number)`, and `UNIQUE (gstin, invoice_number) WHERE gstin IS NOT NULL`.
+- **Device wipe / replacement recovery:** If a billing device loses local IndexedDB storage before syncing, **do NOT reuse its old `device_code`** — revoke it and provision a **new `device_code`** (`D3`) starting at `1`.
 - **Compliance gate (`OQ-06`):** **Exact GST invoice numbering format, series rules, max 16-char length compliance, credit-note/cancelled-bill rules, and tax rates MUST be confirmed by a qualified CA/accountant before live cafe billing.**
 
 ### 8.5 Offline Data Safety (Preventing Lost Unsynced Bills)
@@ -283,7 +285,7 @@ Because browser storage can be evicted under disk pressure or cleared manually b
 1. **Adapter boundary (`whatsapp` module):** Single interface (`sendOtp`, `sendOrderUpdate`, `verifyWebhookSignature`) isolating business code from any vendor.
 2. **Stage 1 implementation = `MockWhatsAppAdapter`:** Until a provider is chosen and approved, `.ZIP` uses a **mock adapter** that logs structured dev events / returns controllable test OTP outcomes (never pretends a real WhatsApp message was sent in production!). Production self-service verification **cannot go live** until a real adapter is plugged in and approved.
 3. **Future provider options (post-selection):** Direct Meta WhatsApp Business Cloud API vs Indian BSP (e.g., Gupshup, Interakt, Wati). Exact pricing, template approval SLAs, and Meta authentication/utility template rules in India are **Unverified**.
-4. **Reliability (Transactional Outbox):** Outbound messages are written to `notification_outbox` inside the business transaction; worker sends asynchronously with exponential backoff and dead-letter visibility.
+4. **Reliability (Transactional Outbox — ZERO raw OTPs):** Outbound non-OTP status messages are written to `notification_outbox` inside the business transaction; worker sends asynchronously with exponential backoff and dead-letter visibility. **Raw OTPs are NEVER stored in `notification_outbox`** — OTP dispatch invokes the WhatsApp adapter directly with the ephemeral code immediately after persisting its hash in `whatsapp_otp_challenges`, logging only non-sensitive metadata (`challenge_id`, `template_key`, `provider_message_id`).
 5. **Inbound webhooks:** Verify HMAC signature header; process idempotently by provider `message_id`.
 6. **Fallback (OQ-02):** If WhatsApp delivery fails, direct the customer to order at the counter. Never skip verification silently.
 7. **Manual offers (BR-13):** Stage 1 promotional offers stay **manual** by the owner to customers with `marketing_opt_in = true` only.

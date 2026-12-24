@@ -42,8 +42,8 @@ All staff roles (`Barista/Staff`, `Manager`, `Owner`) are **scoped to specific a
 |---|---|---|
 | **Customer** *(no login to browse; WhatsApp-verified when placing self-service orders)* | Browse cafe menu & availability without login; customise items; place takeaway, table QR, pre-arrival, and direct delivery orders (after WhatsApp verification); choose a 5-minute arrival window; optionally share foreground live location while page is open; tap **"I've arrived"**; view **only their own** orders and status; cancel **only before `PREPARING`** (`PENDING_ACK`, `PENDING_ACCEPTANCE`, `NOT_YET`); submit <15-second feedback; manage marketing consent & request data deletion. | See other customers' orders, phone numbers, or data; submit trusted prices/totals; accept/reject orders; mark payments paid; change kitchen statuses; cancel once `PREPARING` starts; view cafe reports or staff screens; bypass unpaid-order block. |
 | **Barista / Staff** *(tablet or browser; scoped to assigned cafe)* | View incoming orders & kitchen queue (**`Not yet`**, **`Make now` [`PREPARING`]**, one-tap **`Ready`**); mark `Completed` / handed over; accept or reject `PENDING_ACCEPTANCE` orders (suspicious table QR, first-time customer, delivery) — *within manager-granted rights*; punch counter walk-in orders (including offline + KOT print); verify manual UPI payments and record Cash/UPI paid; capture optional customer phone on counter bill; flag/resolve basic stock-outs (if granted). | Access other cafes; cancel a **`READY`** order; **waive** an unpaid no-show; change cafe settings, operating hours, tax/GST setup, or pay-at-pickup toggle; edit staff roles or view sensitive financial/P&L reports; export customer phone lists or send marketing offers; delete settled bills/audit logs; edit menu base prices. |
-| **Manager** *(scoped to assigned cafe/branch)* | Everything Barista/Staff can do, **plus:** cancel **`PREPARING` / `READY` / `OUT_FOR_DELIVERY`** orders with mandatory reason & audit log; **settle** or **waive** unpaid no-shows (reason + audit log); record manual refunds (`REFUND_PENDING` → `REFUNDED`); manage day-to-day menu & availability, tables/QR codes, discounts (within configured limits), inventory updates; review/acknowledge offline price-mismatch flags; view authorized customer phone numbers (for operational follow-up) and cafe operational/sales/customer reports; manage non-owner staff schedules/basic rights (if granted by Owner). | Change ownership, delete the cafe, access billing/subscription plans, view or edit another cafe unless explicitly assigned, override Owner-only permissions, send unconsented marketing messages, alter audit logs. |
-| **Owner** *(scoped to own cafe(s))* | Full control over their authorized cafe(s): cafe profile, operating hours, pay-at-pickup toggle, GST/tax settings, staff accounts & role permissions, menu & pricing versions, tables, inventory, discounts, refunds, settle/waive unpaid no-shows, offline sync mismatch resolution, payment reconciliation, customer records & authorized phone access, manual WhatsApp offers (to consented customers only), all sales reports, customer intelligence dashboard & evidence-backed action recommendations. | Access any cafe they do not own; alter immutable audit logs; view customer PII for unconsented purposes; bypass server-side price/validation rules. |
+| **Manager** *(scoped to assigned cafe/branch)* | Everything Barista/Staff can do, **plus:** cancel **`PREPARING` / `READY` / `OUT_FOR_DELIVERY`** orders with mandatory reason & audit log; **settle** or **waive** unpaid no-shows (reason + audit log); record manual refunds (`REFUND_PENDING` → `REFUNDED`); manage day-to-day menu & availability, tables/QR codes, discounts (within configured limits), inventory updates; review/acknowledge offline price-mismatch flags; perform **day-end closing**; view authorized customer phone numbers (for operational follow-up) and cafe operational/sales/customer reports; manage non-owner staff schedules/basic rights (if granted by Owner). | Change **UPI ID or payee name** (Owner only); change ownership, delete the cafe, access billing/subscription plans, view or edit another cafe unless explicitly assigned, override Owner-only permissions, send unconsented marketing messages, alter audit logs. |
+| **Owner** *(scoped to own cafe(s))* | Full control over their authorized cafe(s): cafe profile, operating hours, pay-at-pickup toggle, GST/tax settings, **UPI ID & payee name** (mandatory audit log on change), staff accounts & role permissions, menu & pricing versions, tables, inventory, discounts, refunds, settle/waive unpaid no-shows, offline sync mismatch resolution, day-end closing, payment reconciliation, customer records & authorized phone access, manual WhatsApp offers (to consented customers only), all sales reports, customer intelligence dashboard & evidence-backed action recommendations. | Access any cafe they do not own; alter immutable audit logs; view customer PII for unconsented purposes; bypass server-side price/validation rules. |
 
 ---
 
@@ -196,12 +196,15 @@ Every self-service order flow (Takeaway, Table QR, Pre-Arrival, Delivery) valida
 |---|---|
 | `UNPAID` | No payment received or claimed yet (e.g., pay-at-pickup order, counter bill before payment, unsettled no-show). |
 | `PENDING_VERIFICATION` | Customer indicates they paid via cafe UPI QR (optional UTR/last 4 digits); waiting for staff verification. |
-| `PAID` | Verified by staff (cash collected or UPI receipt confirmed). |
-| `FAILED` | Staff could not verify payment / payment did not arrive. |
+| `PAID` | Verified `PAID` payments sum to **`>= total_paise`** (or `total_paise == 0`). |
+| `PARTIALLY_PAID` | **Split payment in progress:** verified `PAID` payments sum to **`> 0` and `< total_paise`**. **Still unsettled!** |
+| `FAILED` | Staff could not verify payment / payment did not arrive (and no active paid/pending amount remains). |
 | `VOIDED` | Unpaid order was cancelled before preparation, rejected, or expired — nothing is owed. |
-| `WAIVED` | Manager/Owner formally forgave an unsettled unpaid order/no-show (with mandatory reason & audit log). |
-| `REFUND_PENDING` | Paid order was cancelled/rejected/expired; manual refund owed to customer. |
-| `REFUNDED` | Refund issued manually (cash/UPI) and recorded by Manager/Owner with reference & reason. |
+| `WAIVED` | Manager/Owner formally forgave the remaining unsettled balance of an unpaid/partially-paid no-show (mandatory reason & audit log). |
+| `REFUND_PENDING` | Paid/partially-paid order was cancelled/rejected/expired; manual refund owed to customer. |
+| `REFUNDED` | Total refunded amount covers total verified paid amount; recorded by Manager/Owner with reference & reason. |
+
+> **Split payments:** Multiple `payments` rows may exist for one order (e.g., ₹100 Cash + ₹120 UPI on a ₹220 bill). `orders.payment_status` is **derived atomically** inside each payment/refund transaction using the exact precedence rule in [DATABASE_SCHEMA.md](DATABASE_SCHEMA.md) §4.5 — an order becomes `PAID` **only** when verified `PAID` payments cover `total_paise`.
 
 | From | To | Who Can Trigger | Guard / Condition |
 |---|---|---|---|
@@ -215,6 +218,9 @@ Every self-service order flow (Takeaway, Table QR, Pre-Arrival, Delivery) valida
 | `FAILED` | `PENDING_VERIFICATION` / `PAID` | Customer / Staff | Customer retries payment and staff verifies. |
 | `FAILED` | `VOIDED` | System | Order cancelled pre-prep / rejected / expired with no goods made. |
 | `FAILED` | `WAIVED` | **Manager / Owner only** | Forgives an unsettled balance; mandatory reason + immutable audit log. |
+| `PARTIALLY_PAID` | `PAID` | Barista / Staff / Manager / Owner | Additional split payment(s) bring verified `PAID` sum to `total_paise`. |
+| `PARTIALLY_PAID` | `WAIVED` | **Manager / Owner only** | Forgives remaining unpaid balance; mandatory reason + immutable audit log (D-10). |
+| `PARTIALLY_PAID` | `REFUND_PENDING` | System (on cancel/reject/expire) / Manager / Owner | Paid portion must be refunded when order is cancelled/rejected/expired. |
 | `PAID` | `REFUND_PENDING` | System (on cancel/reject/expire) / Manager / Owner | Automatically flagged when a `PAID` order becomes `CANCELLED`, `REJECTED`, or `EXPIRED`. |
 | `REFUND_PENDING` | `REFUNDED` | **Manager / Owner only** | Refund completed manually; amount, mode, reason & timestamp logged in audit trail. |
 
@@ -223,13 +229,24 @@ Every self-service order flow (Takeaway, Table QR, Pre-Arrival, Delivery) valida
 New **advance orders** (pre-arrival, takeaway, direct delivery) are **blocked** when the verified customer has **any prior order** at this cafe matching:
 
 - **Blocking (unsettled owed balance):**
-  - `payment_status IN ('UNPAID', 'FAILED')` **AND** `order_status IN ('COMPLETED', 'CANCELLED', 'OUT_FOR_DELIVERY')` where goods were prepared/dispatched (specifically: `COMPLETED` unpaid, `READY` → `CANCELLED` no-show/`unpaid_timeout`, or `PREPARING`/`OUT_FOR_DELIVERY` → `CANCELLED` without waiver).
+  - `payment_status IN ('UNPAID', 'PARTIALLY_PAID', 'FAILED')` **AND** `order_status IN ('COMPLETED', 'CANCELLED', 'OUT_FOR_DELIVERY')` where goods were prepared/dispatched (specifically: `COMPLETED` unpaid/partial, `READY` → `CANCELLED` no-show/`unpaid_timeout`, or `PREPARING`/`OUT_FOR_DELIVERY` → `CANCELLED` without waiver).
 - **Non-blocking:**
   - `PAID`
-  - `WAIVED` *(cleared by Manager/Owner with reason + audit log)*
+  - `WAIVED` *(remaining balance cleared by Manager/Owner with reason + audit log)*
   - `VOIDED` *(pre-prep customer cancel, staff reject, or 60s device-ACK `EXPIRED` — nothing owed)*
   - `REFUND_PENDING`, `REFUNDED` *(cafe owes customer, not vice versa)*
   - Active in-flight orders currently being prepared/served (though `>= 3` simultaneous unpaid orders trigger `BR-04` suspicious review!)
+
+### 5.4 Day-End Closing Workflow *(Manager / Owner)*
+1. Staff/Manager opens **Day-End Close** for the cafe's local `business_date`.
+2. System checks and displays:
+   - **Expected Cash & UPI** (sum of verified `PAID` payments minus `REFUNDED` amounts for the day).
+   - **Unsynced offline bills** reported by active billing devices (block normal close until `0`).
+   - **Unacknowledged `price_mismatch_flags`** from offline sync (block normal close until `0`).
+   - **Unverified `PENDING_VERIFICATION` payments** & **open orders** (`PENDING_ACCEPTANCE`/`NOT_YET`/`PREPARING`/`READY`).
+3. Manager/Owner enters **counted cash** → system computes `cash_variance_paise = counted_cash_paise - expected_cash_paise`.
+4. **Close rule:** Normal close succeeds when unsynced bills = `0` and unacknowledged mismatches = `0`. If any warning remains (e.g., broken offline device), **only Manager/Owner may override close with a mandatory `override_reason`**, written to `audit_logs`.
+5. Once closed, `day_end_closings.status = 'CLOSED'` freezes that day's reconciliation snapshot (reopen requires Owner + audit log).
 
 ---
 

@@ -37,13 +37,16 @@
 | `tax_pricing_mode` | `INCLUSIVE`, `EXCLUSIVE` |
 | `order_channel` | `COUNTER`, `TAKEAWAY`, `TABLE_QR`, `PRE_ARRIVAL`, `DELIVERY` |
 | `order_status` | `PENDING_ACK`, `EXPIRED`, `PENDING_ACCEPTANCE`, `NOT_YET`, `PREPARING`, `READY`, `OUT_FOR_DELIVERY`, `COMPLETED`, `CANCELLED`, `REJECTED` *(Note: `QUEUED` does not exist per D-08)* |
-| `payment_status` | `UNPAID`, `PENDING_VERIFICATION`, `PAID`, `FAILED`, `VOIDED`, `WAIVED`, `REFUND_PENDING`, `REFUNDED` |
+| `payment_status` | `UNPAID`, `PENDING_VERIFICATION`, `PARTIALLY_PAID`, `PAID`, `FAILED`, `VOIDED`, `WAIVED`, `REFUND_PENDING`, `REFUNDED` |
 | `payment_method` | `CASH`, `UPI` |
 | `cancel_reject_reason` | `CUSTOMER_CANCELLED`, `STAFF_REJECTED`, `OUT_OF_STOCK`, `UNPAID_TIMEOUT`, `DELIVERY_UNAVAILABLE`, `CAFE_DEVICE_NO_ACK`, `SPOILAGE`, `OTHER` |
 | `phone_verification_status` | `VERIFIED_WHATSAPP`, `UNVERIFIED_COUNTER`, `ANONYMIZED` |
 | `consent_purpose` | `TRANSACTIONAL_WHATSAPP`, `MARKETING_OPT_IN`, `FEEDBACK_CONTACT_OPT_IN`, `LIVE_LOCATION_SESSION` |
 | `feedback_rating` | `POOR`, `OKAY`, `LOVED` *(or 1–5 integer check — map cleanly in API)* |
 | `sync_batch_status` | `PROCESSING`, `COMPLETED`, `COMPLETED_WITH_FLAGS` |
+| `mismatch_reason` | `PRICE_DIFF`, `TAX_DIFF`, `STALE_MENU_VERSION`, `UNKNOWN_MENU_VERSION`, `ITEM_NOT_FOUND` |
+| `table_session_close_reason` | `ALL_ORDERS_SETTLED`, `IDLE_TIMEOUT`, `STAFF_CLOSED`, `NEW_SESSION_REPLACED` |
+| `day_end_status` | `OPEN`, `CLOSED` |
 | `notification_channel` | `WHATSAPP`, `WEB_STATUS` |
 | `notification_status` | `PENDING`, `SENT`, `FAILED`, `DEAD_LETTER` |
 | `erasure_status` | `REQUESTED`, `VERIFIED`, `COMPLETED`, `REJECTED` |
@@ -91,6 +94,7 @@ erDiagram
     devices ||--o{ offline_sync_batches : uploads
     orders ||--o| price_mismatch_flags : flags
     orders o|--o| feedback : receives
+    cafes ||--o{ day_end_closings : closes
     cafes ||--o{ notification_outbox : queues
     cafes ||--o{ audit_logs : records
 ```
@@ -109,7 +113,7 @@ erDiagram
 | `id` | `UUID` | `PK` | Tenant ID |
 | `slug` | `TEXT` | `NOT NULL UNIQUE` | Public URL slug for mobile web menu |
 | `name` | `TEXT` | `NOT NULL` | Display name |
-| `invoice_cafe_code` | `TEXT` | `NOT NULL` | Short prefix (e.g., 2–4 alphanumeric chars) for invoice series |
+| `invoice_cafe_code` | `TEXT` | `NOT NULL CHECK (invoice_cafe_code ~ '^[A-Z0-9]{2}$')` | **Exact 2-char code (`CAFE2`)** — unique across cafes sharing one `gstin`! |
 | `timezone` | `TEXT` | `NOT NULL DEFAULT 'Asia/Kolkata'` | Local time & FY calculations |
 | `phone` | `TEXT` | `NULL` | Cafe contact phone |
 | `address` | `TEXT` | `NULL` | Cafe street address |
@@ -121,6 +125,7 @@ erDiagram
 | `manual_offline_override` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Staff manual pause of online ordering |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
+| *Partial Unique Index:* | — | `UNIQUE (gstin, invoice_cafe_code) WHERE gstin IS NOT NULL` | **Prevents colliding invoice prefixes when multiple cafes share one GSTIN** |
 
 #### `cafe_settings` *(Tenant — 1:1 with `cafes`)*
 | Column | Type | Constraints | Notes |
@@ -129,15 +134,19 @@ erDiagram
 | `pay_at_pickup_enabled` | `BOOLEAN` | `NOT NULL DEFAULT TRUE` | Per-cafe toggle (D-04 / BR-16) |
 | `direct_delivery_enabled` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | Per-cafe toggle (D-01) |
 | `delivery_fee_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Flat Stage 1 fee if delivery enabled |
+| `upi_id` | `TEXT` | `NULL CHECK (length(upi_id) <= 100)` | Per-cafe UPI VPA for QR (`upi://pay?pa=...`); **Owner-only edit + audit log** |
+| `upi_payee_name` | `TEXT` | `NULL CHECK (length(upi_payee_name) <= 100)` | Displayed payee name in UPI QR; **Owner-only edit + audit log** |
 | `tax_enabled` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | **Enable only after CA confirms `OQ-06`** |
 | `tax_pricing_mode` | `tax_pricing_mode` | `NOT NULL DEFAULT 'INCLUSIVE'` | `INCLUSIVE` or `EXCLUSIVE` |
 | `default_gst_bps` | `INTEGER` | `NOT NULL DEFAULT 500 CHECK (0 <= x <= 2800)` | Basis points (`500` = 5.00%; placeholder pending CA!) |
-| `invoice_number_pattern` | `TEXT` | `NOT NULL DEFAULT '{CAFE}/{DEV}/{FY}/{SEQ}'` | **CA to confirm max 16-char GST compliance** |
+| `invoice_number_pattern` | `TEXT` | `NOT NULL DEFAULT '{CAFE2}{DEV2}/{FY4}/{SEQ6}'` | **16 chars exact up to `999999` — CA to confirm!** |
 | `offline_heartbeat_timeout_sec` | `INTEGER` | `NOT NULL DEFAULT 60 CHECK (>= 20)` | Pause online ordering threshold |
 | `device_ack_timeout_sec` | `INTEGER` | `NOT NULL DEFAULT 60 CHECK (>= 15)` | 60s ACK expiry (D-09) |
 | `delivery_accept_timeout_sec` | `INTEGER` | `NOT NULL DEFAULT 600 CHECK (>= 60)` | Default 10 min (OQ-03) |
 | `prearrival_prep_buffer_min` | `INTEGER` | `NOT NULL DEFAULT 2 CHECK (>= 0)` | Buffer before `window_start - max_prep` (OQ-11) |
 | `noshow_grace_min` | `INTEGER` | `NOT NULL DEFAULT 30 CHECK (>= 5)` | Wait before Manager can cancel `READY` no-show |
+| `table_session_settled_close_min` | `INTEGER` | `NOT NULL DEFAULT 15 CHECK (>= 1)` | Auto-close grace after all orders settled |
+| `table_session_idle_close_min` | `INTEGER` | `NOT NULL DEFAULT 120 CHECK (>= 30)` | Auto-close idle session timeout |
 | `suspicious_unpaid_order_limit` | `INTEGER` | `NOT NULL DEFAULT 3 CHECK (>= 1)` | BR-04 trigger |
 | `suspicious_order_value_paise` | `INTEGER` | `NOT NULL DEFAULT 200000 CHECK (>= 0)` | Default ₹2,000 (BR-04) |
 | `regular_visit_threshold_30d` | `INTEGER` | `NOT NULL DEFAULT 4 CHECK (>= 2)` | D-11 / BR-20 configurable per cafe |
@@ -207,12 +216,12 @@ erDiagram
 |---|---|---|---|
 | `id` | `UUID` | `PK` | |
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | `UNIQUE (cafe_id, id)` |
-| `device_code` | `TEXT` | `NOT NULL` | Short immutable code (e.g., `D1`, `D2`, `WEB`) used in invoice series |
+| `device_code` | `TEXT` | `NOT NULL CHECK (device_code ~ '^[A-Z0-9]{2}$')` | **Exact 2-char code (`DEV2`)** e.g. `D1`, `D2`, `WB` (virtual online) |
 | `label` | `TEXT` | `NOT NULL` | e.g., `"Front Counter PC"` |
 | `device_type` | `device_type` | `NOT NULL` | `POS_COUNTER`, `KITCHEN_DISPLAY`, `SHARED_POS_KITCHEN` |
 | `os_platform` | `TEXT` | `NOT NULL` | e.g., `'windows'`, `'android'`, `'web'` |
 | `status` | `device_status` | `NOT NULL DEFAULT 'ACTIVE'` | `REVOKED` forces new `device_code` if re-enrolled |
-| `is_virtual_online` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | `TRUE` for server-side `'WEB'` invoice series |
+| `is_virtual_online` | `BOOLEAN` | `NOT NULL DEFAULT FALSE` | `TRUE` for server-side `'WB'` invoice series |
 | `last_heartbeat_at` | `TIMESTAMPTZ` | `NULL` | Updated every ~15s |
 | `last_auth_sync_at` | `TIMESTAMPTZ` | `NULL` | Latest PIN verifier sync |
 | `last_menu_version_synced` | `INTEGER` | `NULL` | Latest `version_number` confirmed cached |
@@ -347,7 +356,15 @@ erDiagram
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | `UNIQUE (cafe_id, id)` |
 | `table_id` | `UUID` | `NOT NULL, FK (cafe_id, table_id) -> cafe_tables` | |
 | `opened_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
+| `last_activity_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Updated on every order/payment event; drives auto-close |
 | `closed_at` | `TIMESTAMPTZ` | `NULL` | Active while `NULL` |
+| `closed_reason` | `table_session_close_reason` | `NULL` | `ALL_ORDERS_SETTLED`, `IDLE_TIMEOUT`, `STAFF_CLOSED`, `NEW_SESSION_REPLACED` |
+| *Partial Unique Index:* | — | `UNIQUE (cafe_id, table_id) WHERE closed_at IS NULL` | **At most 1 active session per table** |
+
+> **Automatic table session closure (background ticker every 60s):**
+> 1. **`ALL_ORDERS_SETTLED`:** All orders in session are terminal (`COMPLETED`/`CANCELLED`/`REJECTED`/`EXPIRED`) **and** settled (`PAID`/`VOIDED`/`WAIVED`/`REFUNDED`), and `now() >= last_activity_at + table_session_settled_close_min` (default 15 min — keeps guests ordering dessert inside the same visit).
+> 2. **`IDLE_TIMEOUT`:** No active `PENDING_ACK`/`PENDING_ACCEPTANCE`/`NOT_YET`/`PREPARING`/`READY` order remains, and `now() >= last_activity_at + table_session_idle_close_min` (default 120 min).
+> 3. **`STAFF_CLOSED`:** Staff manually clears/turns the table.
 
 #### `customers` *(Tenant — isolated per cafe!)*
 | Column | Type | Constraints | Notes |
@@ -421,16 +438,18 @@ erDiagram
 |---|---|---|---|
 | `id` | `UUID` | `PK` | |
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | `UNIQUE (cafe_id, id)` |
-| `order_number` | `TEXT` | `NOT NULL` | Short kitchen display number (e.g., daily `#042`) |
+| `business_date` | `DATE` | `NOT NULL` | Cafe local date (Asia/Kolkata default) |
+| `order_number` | `TEXT` | `NOT NULL` | **Device-scoped unique token `{DEV2}-{DAILY_SEQ}`** (e.g. `D1-001`, `D2-001`, `WB-001`) — zero collisions offline! |
 | `channel` | `order_channel` | `NOT NULL` | `COUNTER`, `TAKEAWAY`, `TABLE_QR`, `PRE_ARRIVAL`, `DELIVERY` |
 | `order_status` | `order_status` | `NOT NULL` | **Kept strictly separate from `payment_status`** |
-| `payment_status` | `payment_status` | `NOT NULL DEFAULT 'UNPAID'` | Roll-up current payment state (mirrors `payments` atomically) |
+| `payment_status` | `payment_status` | `NOT NULL DEFAULT 'UNPAID'` | Derived atomically from `payments` + `refunds` (Section 4.5) |
 | `customer_id` | `UUID` | `NULL, FK (cafe_id, customer_id) -> customers` | `NULL` for anonymous counter bills |
 | `table_id` | `UUID` | `NULL, FK (cafe_id, table_id) -> cafe_tables` | `TABLE_QR` / dine-in |
 | `table_session_id` | `UUID` | `NULL, FK (cafe_id, table_session_id) -> table_sessions` | Groups multi-order sitting into 1 visit |
 | `origin_device_id` | `UUID` | `NULL, FK (cafe_id, origin_device_id) -> devices` | Set for counter/offline bills |
 | `ack_device_id` | `UUID` | `NULL, FK (cafe_id, ack_device_id) -> devices` | Device that acknowledged online order (D-09) |
-| `menu_version_id` | `UUID` | `NOT NULL, FK (cafe_id, menu_version_id) -> menu_versions` | Price/tax version used |
+| `menu_version_id` | `UUID` | `NULL, FK (cafe_id, menu_version_id) -> menu_versions` | **Nullable** so offline bills with unknown version are **never rejected** (flagged in `price_mismatch_flags`) |
+| `client_menu_version_number` | `INTEGER` | `NULL` | Raw version number sent by offline device when syncing |
 | `idempotency_key` | `UUID` | `NOT NULL` | Client-generated UUID (BR-08) |
 | `tracking_token_hash` | `TEXT` | `NULL UNIQUE` | Signed/opaque token for customer status & <15s feedback |
 | `receipt_qr_token_hash` | `TEXT` | `NULL UNIQUE` | Printed on receipt (48h window) for retroactive link/feedback |
@@ -459,8 +478,8 @@ erDiagram
 | `completed_at` | `TIMESTAMPTZ` | `NULL` | Handed over / served / delivered |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
-| *Unique:* | — | `UNIQUE (cafe_id, idempotency_key)` | **Hard DB duplicate prevention (BR-08)** |
-| *Indexes:* | — | `(cafe_id, order_status, created_at)`<br>`(cafe_id, customer_id, completed_at)`<br>`(ack_deadline_at) WHERE order_status = 'PENDING_ACK'`<br>`(cafe_id, customer_id) WHERE payment_status IN ('UNPAID', 'FAILED')` | Fast kitchen queue, segments, 60s expiry ticker, BR-06 check |
+| *Unique:* | — | `UNIQUE (cafe_id, idempotency_key)`<br>`UNIQUE (cafe_id, business_date, order_number)` | **Hard DB duplicate prevention (BR-08) & offline-safe kitchen order numbers** |
+| *Indexes:* | — | `(cafe_id, order_status, created_at)`<br>`(cafe_id, customer_id, completed_at)`<br>`(ack_deadline_at) WHERE order_status = 'PENDING_ACK'`<br>`(cafe_id, customer_id) WHERE payment_status IN ('UNPAID', 'PARTIALLY_PAID', 'FAILED')` | Fast kitchen queue, segments, 60s expiry ticker, BR-06 check |
 
 #### `order_items` *(Tenant — immutable sale-time snapshots!)*
 | Column | Type | Constraints | Notes |
@@ -530,10 +549,10 @@ erDiagram
 |---|---|---|---|
 | `id` | `UUID` | `PK` | |
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | `UNIQUE (cafe_id, id)` |
-| `device_id` | `UUID` | `NOT NULL, FK (cafe_id, device_id) -> devices` | Includes virtual `'WEB'` device for online orders |
-| `financial_year` | `TEXT` | `NOT NULL` | e.g., `'2026-27'` (`Apr 1 – Mar 31` in cafe timezone) |
-| `prefix` | `TEXT` | `NOT NULL` | Configurable per cafe/device (`<CAFE>/<DEV>/<FY>`) |
-| `last_sequence_number` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Atomically incremented on server for online series; tracks highest synced for offline |
+| `device_id` | `UUID` | `NOT NULL, FK (cafe_id, device_id) -> devices` | Includes virtual `'WB'` device for online orders |
+| `financial_year` | `TEXT` | `NOT NULL CHECK (financial_year ~ '^[0-9]{4}$')` | Compact 4-char `FY4`, e.g. `'2627'` (`Apr 1, 2026 – Mar 31, 2027`) |
+| `prefix` | `TEXT` | `NOT NULL CHECK (prefix ~ '^[A-Z0-9]{4}/[0-9]{4}$')` | `{CAFE2}{DEV2}/{FY4}` (e.g., `A1D1/2627`) |
+| `last_sequence_number` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (0 <= x <= 999999)` | Up to `999999` per device per FY |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | *Unique:* | — | `UNIQUE (cafe_id, device_id, financial_year)` | **No series collisions across devices or years** |
@@ -546,26 +565,27 @@ erDiagram
 | `order_id` | `UUID` | `NOT NULL, FK (cafe_id, order_id) -> orders` | `UNIQUE (cafe_id, order_id)` |
 | `invoice_series_id` | `UUID` | `NOT NULL, FK (cafe_id, invoice_series_id) -> invoice_series` | |
 | `device_id` | `UUID` | `NOT NULL, FK (cafe_id, device_id) -> devices` | |
-| `financial_year` | `TEXT` | `NOT NULL` | |
-| `sequence_number` | `INTEGER` | `NOT NULL CHECK (>= 1)` | Consecutive within `(cafe_id, device_id, financial_year)` |
-| `invoice_number` | `TEXT` | `NOT NULL` | Formatted string (**CA to confirm GST max 16-char compliance!**) |
+| `gstin` | `TEXT` | `NULL` | Snapshot from `cafes.gstin` (guards uniqueness across cafes sharing 1 GSTIN!) |
+| `financial_year` | `TEXT` | `NOT NULL CHECK (financial_year ~ '^[0-9]{4}$')` | `FY4` e.g. `'2627'` |
+| `sequence_number` | `INTEGER` | `NOT NULL CHECK (1 <= x <= 999999)` | Consecutive within `(cafe_id, device_id, financial_year)` |
+| `invoice_number` | `TEXT` | `NOT NULL CHECK (length(invoice_number) <= 16)` | **`{CAFE2}{DEV2}/{FY4}/{SEQ6}` — exact 16 chars max up to `999999` (CA to confirm!)** |
 | `taxable_amount_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | |
 | `cgst_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | |
 | `sgst_paise` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | |
 | `total_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | |
 | `issued_at` | `TIMESTAMPTZ` | `NOT NULL` | Local sale timestamp preserved on offline sync |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Server persist time |
-| *Unique:* | — | `UNIQUE (cafe_id, device_id, financial_year, sequence_number)`<br>`UNIQUE (cafe_id, invoice_number)` | **Physically impossible to duplicate invoice numbers on sync** |
+| *Unique:* | — | `UNIQUE (cafe_id, device_id, financial_year, sequence_number)`<br>`UNIQUE (cafe_id, invoice_number)`<br>`UNIQUE (gstin, invoice_number) WHERE gstin IS NOT NULL` | **Zero collisions across devices OR cafes sharing one GSTIN** |
 
-#### `payments` *(Tenant)*
+#### `payments` *(Tenant — supports split payments)*
 | Column | Type | Constraints | Notes |
 |---|---|---|---|
 | `id` | `UUID` | `PK` | |
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | `UNIQUE (cafe_id, id)` |
-| `order_id` | `UUID` | `NOT NULL, FK (cafe_id, order_id) -> orders` | |
+| `order_id` | `UUID` | `NOT NULL, FK (cafe_id, order_id) -> orders` | Multiple rows allowed per order (Cash + UPI split) |
 | `method` | `payment_method` | `NOT NULL` | `CASH`, `UPI` (Stage 1) |
-| `status` | `payment_status` | `NOT NULL` | Separate lifecycle from `order_status` |
-| `amount_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | |
+| `status` | `payment_status` | `NOT NULL` | Row state: `UNPAID`, `PENDING_VERIFICATION`, `PAID`, `FAILED`, `VOIDED`, `WAIVED`, `REFUND_PENDING`, `REFUNDED` |
+| `amount_paise` | `INTEGER` | `NOT NULL CHECK (>= 0)` | Partial amount for split payment |
 | `upi_reference` | `TEXT` | `NULL CHECK (length(x) <= 64)` | Optional UTR / last 4 digits from customer |
 | `verified_by_user_id` | `UUID` | `NULL, FK -> users(id)` | Staff who verified cash/UPI (BR-02) |
 | `verified_at` | `TIMESTAMPTZ` | `NULL` | |
@@ -574,6 +594,18 @@ erDiagram
 | `waived_at` | `TIMESTAMPTZ` | `NULL` | |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
 | `updated_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
+
+> **Exact derivation rule for `orders.payment_status` (recomputed atomically on every payment/refund change):**
+> Let `paid_sum = SUM(payments.amount_paise WHERE status = 'PAID')`, `refunded_sum = SUM(refunds.amount_paise)`, `waived_sum = SUM(payments.amount_paise WHERE status = 'WAIVED')`. Evaluate strictly in order:
+> 1. Any `payment.status = 'REFUND_PENDING'` → **`REFUND_PENDING`**
+> 2. `paid_sum > 0` AND `refunded_sum >= paid_sum` → **`REFUNDED`**
+> 3. `paid_sum >= orders.total_paise` (includes ₹0 orders) → **`PAID`** *(app rejects overpayments)*
+> 4. `paid_sum + waived_sum >= orders.total_paise` AND `waived_sum > 0` → **`WAIVED`**
+> 5. `0 < paid_sum < orders.total_paise` → **`PARTIALLY_PAID`** *(blocks new advance orders on terminal/no-show!)*
+> 6. Any `payment.status = 'PENDING_VERIFICATION'` → **`PENDING_VERIFICATION`**
+> 7. Any `payment.status = 'FAILED'` → **`FAILED`**
+> 8. Order cancelled pre-prep / rejected / expired and all payments `VOIDED` → **`VOIDED`**
+> 9. Otherwise → **`UNPAID`**
 
 #### `refunds` *(Tenant — manual Stage 1 refund records)*
 | Column | Type | Constraints | Notes |
@@ -609,8 +641,10 @@ erDiagram
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | |
 | `order_id` | `UUID` | `NOT NULL, FK (cafe_id, order_id) -> orders` | `UNIQUE (cafe_id, order_id)` |
 | `sync_batch_id` | `UUID` | `NOT NULL, FK (cafe_id, sync_batch_id) -> offline_sync_batches` | |
-| `client_menu_version_id` | `UUID` | `NULL, FK (cafe_id, client_menu_version_id) -> menu_versions` | Version used offline |
+| `client_menu_version_id` | `UUID` | `NULL, FK (cafe_id, client_menu_version_id) -> menu_versions` | `NULL` if offline version was unknown |
+| `client_menu_version_number` | `INTEGER` | `NULL` | Raw version reported by device |
 | `server_menu_version_id` | `UUID` | `NOT NULL, FK (cafe_id, server_menu_version_id) -> menu_versions` | Latest expected version |
+| `mismatch_reason` | `mismatch_reason` | `NOT NULL` | `PRICE_DIFF`, `TAX_DIFF`, `STALE_MENU_VERSION`, `UNKNOWN_MENU_VERSION`, `ITEM_NOT_FOUND` |
 | `billed_total_paise` | `INTEGER` | `NOT NULL` | Real money collected offline |
 | `expected_total_paise` | `INTEGER` | `NOT NULL` | Server calculation |
 | `diff_details_json` | `JSONB` | `NOT NULL` | Item-level price/tax diffs |
@@ -618,6 +652,31 @@ erDiagram
 | `acknowledged_note` | `TEXT` | `NULL` | |
 | `acknowledged_at` | `TIMESTAMPTZ` | `NULL` | |
 | `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
+
+#### `day_end_closings` *(Tenant — daily cash/UPI & sync reconciliation)*
+| Column | Type | Constraints | Notes |
+|---|---|---|---|
+| `id` | `UUID` | `PK` | |
+| `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | |
+| `business_date` | `DATE` | `NOT NULL` | Cafe local date |
+| `status` | `day_end_status` | `NOT NULL DEFAULT 'OPEN'` | `OPEN`, `CLOSED` |
+| `expected_cash_paise` | `INTEGER` | `NOT NULL DEFAULT 0` | Verified cash minus cash refunds |
+| `counted_cash_paise` | `INTEGER` | `NULL CHECK (>= 0)` | Entered by Manager/Owner |
+| `cash_variance_paise` | `INTEGER` | `NULL` | `counted - expected` |
+| `expected_upi_paise` | `INTEGER` | `NOT NULL DEFAULT 0` | Verified UPI minus UPI refunds |
+| `total_sales_paise` | `BIGINT` | `NOT NULL DEFAULT 0` | Completed orders total |
+| `total_tax_paise` | `BIGINT` | `NOT NULL DEFAULT 0` | CGST + SGST |
+| `total_refunds_paise` | `INTEGER` | `NOT NULL DEFAULT 0` | |
+| `total_waived_paise` | `INTEGER` | `NOT NULL DEFAULT 0` | |
+| `unsynced_bills_reported_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Device-reported unsynced bills at close |
+| `unacknowledged_mismatch_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Must be `0` unless override reason given |
+| `unclosed_orders_count` | `INTEGER` | `NOT NULL DEFAULT 0 CHECK (>= 0)` | Open orders at close |
+| `override_reason` | `TEXT` | `NULL CHECK (length(x) <= 300)` | Mandatory if closing with unsynced bills or mismatches |
+| `closed_by_user_id` | `UUID` | `NULL, FK -> users(id)` | **Manager/Owner only** |
+| `closed_at` | `TIMESTAMPTZ` | `NULL` | |
+| `notes` | `TEXT` | `NULL CHECK (length(x) <= 500)` | |
+| `created_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | |
+| *Unique:* | — | `UNIQUE (cafe_id, business_date)` | |
 
 ---
 
@@ -643,9 +702,9 @@ erDiagram
 | `id` | `UUID` | `PK` | |
 | `cafe_id` | `UUID` | `NOT NULL, FK -> cafes(id)` | |
 | `channel` | `notification_channel` | `NOT NULL` | `WHATSAPP`, `WEB_STATUS` |
-| `template_key` | `TEXT` | `NOT NULL` | e.g., `'otp_verify'`, `'order_expired'` |
-| `recipient_phone` | `TEXT` | `NULL` | Scrubbed/redacted after delivery or TTL |
-| `payload_json` | `JSONB` | `NOT NULL` | Template vars (**no raw OTP stored long-term!**) |
+| `template_key` | `TEXT` | `NOT NULL` | e.g., `'order_confirmed'`, `'order_expired'` (**NEVER raw OTP!**) |
+| `recipient_phone` | `TEXT` | `NULL` | **Scrubbed on delivery/TTL AND on customer erasure** |
+| `payload_json` | `JSONB` | `NOT NULL` | Non-sensitive template vars only — **ZERO raw OTPs allowed** |
 | `status` | `notification_status` | `NOT NULL DEFAULT 'PENDING'` | |
 | `attempts` | `SMALLINT` | `NOT NULL DEFAULT 0` | Exponential backoff |
 | `next_attempt_at` | `TIMESTAMPTZ` | `NOT NULL DEFAULT now()` | Indexed for worker |
@@ -681,7 +740,7 @@ erDiagram
 | **BR-03** | No auto payment confirmation | **Application** | No payment webhook/gateway auto-sets `PAID` in Stage 1. |
 | **BR-04** | Suspicious table orders wait for acceptance (never auto-blocked) | **Application** (+ DB flag) | App evaluates `cafe_settings.suspicious_*` thresholds → routes to `PENDING_ACCEPTANCE` + sets `is_suspicious_flagged = true`. |
 | **BR-05** | First-time customer & all delivery orders require staff acceptance | **Application** (+ DB flag) | App checks prior completed orders & `channel = 'DELIVERY'` → forces `PENDING_ACCEPTANCE`. |
-| **BR-06** | Unsettled unpaid orders block new advance orders | **Application** (+ DB index) | App runs indexed query on `(cafe_id, customer_id) WHERE payment_status IN ('UNPAID','FAILED')` checking terminal/owed states (PRD §5.3) inside checkout transaction. |
+| **BR-06** | Unsettled unpaid orders block new advance orders | **Application** (+ DB index) | App runs indexed query on `(cafe_id, customer_id) WHERE payment_status IN ('UNPAID','PARTIALLY_PAID','FAILED')` checking terminal/owed states (PRD §5.3) inside checkout transaction. |
 | **BR-07** | Customers cancel only before `PREPARING` | **Application** (+ DB atomic update) | Conditional SQL `UPDATE orders SET order_status='CANCELLED' WHERE id=$1 AND customer_id=$2 AND order_status IN ('PENDING_ACK','PENDING_ACCEPTANCE','NOT_YET')`. |
 | **BR-08** | Duplicate Wi-Fi/offline requests never duplicate orders | **Database** | `UNIQUE (cafe_id, idempotency_key)` on `orders` + `UNIQUE (cafe_id, batch_idempotency_key)` on `offline_sync_batches`. |
 | **BR-09** | Prices always calculated & validated on server | **Application** (+ DB snapshots) | Server ignores client prices on online orders and reads authoritative `menu_items`/`modifier_options` (+ writes immutable snapshot columns); offline bills validated against `menu_versions.snapshot_json` with mismatch flagging. |
@@ -703,14 +762,15 @@ erDiagram
 
 ## 6. Data Erasure & Anonymization Behavior (DPDP)
 
-When a `data_erasure_requests` record is verified and completed:
-1. Inside one transaction:
-   - `customers`: set `phone_normalized = NULL`, `display_name = NULL`, `phone_verification_status = 'ANONYMIZED'`, `erased_at = now()`.
-   - `customer_sessions`: revoke all active sessions.
-   - `orders`: scrub `delivery_address`, `delivery_landmark`, and PII patterns in `customer_note` (keep `subtotal_paise`, `tax_total_paise`, `total_paise`, `invoices`, and `order_items` snapshots untouched for GST/accounting integrity!).
-   - `feedback`: scrub any PII patterns in `suggestion_text` (keep `rating` and `tags` aggregates).
-   - `notification_outbox`: clear `recipient_phone` / PII payload fields.
-   - `audit_logs`: append `'customer.erased'` referencing only `customer_id` (no phone/name).
+When a `data_erasure_requests` record is verified and completed, run **all** of these inside **one transaction** (full inventory in [SECURITY.md](SECURITY.md) §5.2):
+1. `customers`: set `phone_normalized = NULL`, `display_name = NULL`, `phone_verification_status = 'ANONYMIZED'`, `erased_at = now()`.
+2. `customer_sessions`: revoke all active sessions for `(cafe_id, customer_id)`.
+3. **`whatsapp_otp_challenges`**: **hard-delete all rows** matching `(cafe_id, phone_normalized)` (expired OTP challenges are also purged continuously by a daily cleanup job).
+4. **`notification_outbox`**: set `recipient_phone = NULL` and scrub any phone/address keys in `payload_json` matching the erased phone (raw OTPs are **never** stored here!).
+5. `orders`: nullify `delivery_address`/`delivery_landmark` and scrub PII patterns in `customer_note` (keep `subtotal_paise`, `tax_total_paise`, `total_paise`, `invoices`, and `order_items` snapshots untouched for GST/accounting integrity!).
+6. `feedback`: scrub any PII patterns in `suggestion_text` (keep `rating` and `tags` aggregates).
+7. `consent_logs`: append withdrawal row `granted = false` (references anonymized `customer_id` only; no phone stored).
+8. `audit_logs`: append `'customer.erased'` referencing only `customer_id` (policy: no customer phone numbers ever written to `audit_logs`).
 
 ---
 
