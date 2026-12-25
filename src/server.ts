@@ -9,8 +9,15 @@ async function main(): Promise<void> {
   const logger = createLogger(env.LOG_LEVEL);
   const prisma = createPrismaClient(env.DATABASE_URL);
 
-  const app = buildApp({
+  const app = await buildApp({
     logger,
+    prisma,
+    allowedOrigins: env.ALLOWED_ORIGINS,
+    cookieSecure: env.COOKIE_SECURE,
+    authConfig: {
+      sessionTtlHours: env.SESSION_TTL_HOURS,
+      resetTokenTtlMin: env.RESET_TOKEN_TTL_MIN,
+    },
     checkDatabaseReady: async () => {
       await prisma.$queryRaw`SELECT 1`;
       return true;

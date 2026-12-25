@@ -67,7 +67,7 @@
 | `POST` | `/auth/staff/switch-cafe` | Staff | Switches `active_cafe_id` (verifies active membership!) |
 | `POST` | `/staff/me/offline-pin` | Staff | Set/reset own offline PIN (Argon2id hashed; increments `pin_version`) |
 | `POST` | `/staff/memberships/:userId/reset-pin-lock` | `MANAGER` / `OWNER` | Clears `pin_locked_offline_until_reset` & logs audit event |
-| `POST` | `/staff/members/:userId/password-reset-token` | **`OWNER` ONLY** | Issues one-time hashed reset token (30-min TTL) shown once to Owner (no default passwords!) |
+| `POST` | `/staff/members/:userId/password-reset-token` | **`OWNER` ONLY** | Issues one-time hashed reset token (30-min TTL) shown once to Owner (no default passwords!). **Returns `403 MULTI_CAFE_USER_RESET_FORBIDDEN` if user has active membership in another cafe.** |
 | `POST` | `/auth/staff/password-reset/confirm` | Public (token-verified) | Consumes one-time reset token, sets new password (Argon2id), revokes sessions & bumps `pin_version` |
 | `POST` | `/staff/devices/:deviceId/sync-auth` | Staff (device-bound) | Syncs authorized staff PIN verifiers, removes revoked users, returns `offlineAuthExpiresAt` |
 

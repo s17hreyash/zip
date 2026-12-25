@@ -14,9 +14,14 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate:dev": "prisma migrate dev",
     "prisma:migrate:deploy": "prisma migrate deploy",
+    "setup:cafe": "tsx src/cli/setup-cafe.ts",
+    "recover:owner": "tsx src/cli/recover-owner.ts",
     "test": "vitest run"
   },
   "dependencies": {
+    "@fastify/cookie": "^11.1.6",
+    "@fastify/rate-limit": "^11.3.1",
+    "@node-rs/argon2": "^2.2.2",
     "@prisma/client": "6.12.0",
     "fastify": "^5.3.2",
     "pino": "^9.6.0",

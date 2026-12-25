@@ -1,0 +1,492 @@
+import type { PrismaClient, StaffRole } from '@prisma/client';
+import {
+  generateOpaqueToken,
+  hashPassword,
+  hashToken,
+  runDummyPasswordCheck,
+  verifyPassword,
+} from '../../shared/crypto.js';
+import { AppError, type StaffAuthContext } from '../../shared/types.js';
+import { writeAuditLog } from '../audit/audit.service.js';
+
+export interface AuthConfig {
+  sessionTtlHours: number;
+  resetTokenTtlMin: number;
+}
+
+export interface LoginInput {
+  identifier: string; // email OR normalized phone
+  password: string;
+}
+
+export async function loginStaff(
+  prisma: PrismaClient,
+  config: AuthConfig,
+  input: LoginInput,
+) {
+  const normalizedIdentifier = input.identifier.trim().toLowerCase();
+  const user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { email: normalizedIdentifier },
+        { phoneNormalized: input.identifier.trim() },
+      ],
+    },
+    include: {
+      memberships: {
+        where: { isActive: true },
+        include: { cafe: { select: { id: true, slug: true, name: true } } },
+        orderBy: { createdAt: 'asc' },
+      },
+    },
+  });
+
+  // Always run an Argon2id verify so account existence cannot be inferred from timing or message.
+  if (!user || !user.isActive || user.memberships.length === 0) {
+    await runDummyPasswordCheck(input.password);
+    throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid credentials.');
+  }
+
+  const valid = await verifyPassword(user.passwordHash, input.password);
+  if (!valid) {
+    throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid credentials.');
+  }
+
+  const activeMembership = user.memberships[0]!;
+  const rawToken = generateOpaqueToken();
+  const tokenHash = hashToken(rawToken);
+  const expiresAt = new Date(Date.now() + config.sessionTtlHours * 3600 * 1000);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.staffSession.create({
+      data: {
+        userId: user.id,
+        activeCafeId: activeMembership.cafeId,
+        tokenHash,
+        expiresAt,
+      },
+    });
+
+    await writeAuditLog(tx, {
+      cafeId: activeMembership.cafeId,
+      actorUserId: user.id,
+      actorRole: activeMembership.role,
+      action: 'staff.login',
+      entityType: 'staff_session',
+      metadata: { expiresAt: expiresAt.toISOString() },
+    });
+  });
+
+  return {
+    rawToken,
+    expiresAt,
+    user: {
+      id: user.id,
+      email: user.email,
+      fullName: user.fullName,
+    },
+    activeCafe: activeMembership.cafe,
+    role: activeMembership.role,
+    authorizedCafes: user.memberships.map((m) => ({
+      id: m.cafe.id,
+      slug: m.cafe.slug,
+      name: m.cafe.name,
+      role: m.role,
+    })),
+  };
+}
+
+export async function authenticateStaffToken(
+  prisma: PrismaClient,
+  rawToken: string,
+): Promise<StaffAuthContext | null> {
+  if (!rawToken) return null;
+  const tokenHash = hashToken(rawToken);
+  const session = await prisma.staffSession.findUnique({
+    where: { tokenHash },
+    include: {
+      user: {
+        select: {
+          id: true,
+          email: true,
+          phoneNormalized: true,
+          fullName: true,
+          isActive: true,
+        },
+      },
+    },
+  });
+
+  if (!session || session.revokedAt !== null || session.expiresAt <= new Date()) {
+    return null;
+  }
+  if (!session.user.isActive) {
+    return null;
+  }
+
+  const membership = await prisma.cafeMembership.findUnique({
+    where: {
+      cafeId_userId: {
+        cafeId: session.activeCafeId,
+        userId: session.userId,
+      },
+    },
+  });
+
+  if (!membership || !membership.isActive) {
+    return null;
+  }
+
+  return {
+    sessionId: session.id,
+    userId: session.user.id,
+    email: session.user.email,
+    phoneNormalized: session.user.phoneNormalized,
+    fullName: session.user.fullName,
+    activeCafeId: session.activeCafeId,
+    role: membership.role,
+    permissionsJson: (membership.permissionsJson as Record<string, unknown>) ?? {},
+  };
+}
+
+export async function logoutStaff(prisma: PrismaClient, auth: StaffAuthContext): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    await tx.staffSession.updateMany({
+      where: { id: auth.sessionId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'staff.logout',
+      entityType: 'staff_session',
+      entityId: auth.sessionId,
+    });
+  });
+}
+
+export async function getStaffMe(prisma: PrismaClient, auth: StaffAuthContext) {
+  const memberships = await prisma.cafeMembership.findMany({
+    where: { userId: auth.userId, isActive: true },
+    include: { cafe: { select: { id: true, slug: true, name: true } } },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  const active = memberships.find((m) => m.cafeId === auth.activeCafeId);
+  return {
+    user: {
+      id: auth.userId,
+      email: auth.email,
+      fullName: auth.fullName,
+    },
+    activeCafe: active?.cafe ?? null,
+    role: auth.role,
+    permissions: auth.permissionsJson,
+    authorizedCafes: memberships.map((m) => ({
+      id: m.cafe.id,
+      slug: m.cafe.slug,
+      name: m.cafe.name,
+      role: m.role,
+    })),
+  };
+}
+
+export async function switchStaffCafe(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  targetCafeId: string,
+) {
+  const membership = await prisma.cafeMembership.findUnique({
+    where: {
+      cafeId_userId: {
+        cafeId: targetCafeId,
+        userId: auth.userId,
+      },
+    },
+    include: { cafe: { select: { id: true, slug: true, name: true } } },
+  });
+
+  if (!membership || !membership.isActive) {
+    throw new AppError(403, 'CAFE_ACCESS_DENIED', 'You do not have access to that cafe.');
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.staffSession.update({
+      where: { id: auth.sessionId },
+      data: { activeCafeId: targetCafeId, lastSeenAt: new Date() },
+    });
+    await writeAuditLog(tx, {
+      cafeId: targetCafeId,
+      actorUserId: auth.userId,
+      actorRole: membership.role,
+      action: 'staff.switch_cafe',
+      entityType: 'staff_session',
+      entityId: auth.sessionId,
+      metadata: { fromCafeId: auth.activeCafeId, toCafeId: targetCafeId },
+    });
+  });
+
+  return {
+    activeCafe: membership.cafe,
+    role: membership.role,
+  };
+}
+
+export async function listCafeMembers(prisma: PrismaClient, cafeId: string) {
+  const rows = await prisma.cafeMembership.findMany({
+    where: { cafeId },
+    include: {
+      user: {
+        select: { id: true, email: true, fullName: true, isActive: true },
+      },
+    },
+    orderBy: { createdAt: 'asc' },
+  });
+
+  return rows.map((row) => ({
+    membershipId: row.id,
+    userId: row.userId,
+    fullName: row.user.fullName,
+    email: row.user.email,
+    role: row.role,
+    isActive: row.isActive && row.user.isActive,
+    pinVersion: row.pinVersion,
+    permissions: row.permissionsJson,
+    revokedAt: row.revokedAt?.toISOString() ?? null,
+  }));
+}
+
+export interface UpdateMemberInput {
+  role?: StaffRole;
+  isActive?: boolean;
+  permissionsJson?: Record<string, unknown>;
+}
+
+/**
+ * Updating a role or deactivating a member immediately revokes their active
+ * sessions for this cafe and increments pin_version for offline revocation.
+ */
+export async function updateCafeMember(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  membershipId: string,
+  input: UpdateMemberInput,
+) {
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.cafeMembership.findFirst({
+      where: { id: membershipId, cafeId: auth.activeCafeId },
+    });
+    if (!existing) {
+      throw new AppError(404, 'NOT_FOUND', 'Staff member not found.');
+    }
+
+    const roleChanged = input.role !== undefined && input.role !== existing.role;
+    const deactivating = input.isActive === false && existing.isActive;
+    const mustRevokeSessions = roleChanged || deactivating;
+
+    const updated = await tx.cafeMembership.update({
+      where: { id: existing.id },
+      data: {
+        ...(input.role !== undefined ? { role: input.role } : {}),
+        ...(input.isActive !== undefined ? { isActive: input.isActive } : {}),
+        ...(input.permissionsJson !== undefined
+          ? { permissionsJson: input.permissionsJson as object }
+          : {}),
+        ...(mustRevokeSessions ? { pinVersion: { increment: 1 } } : {}),
+        ...(deactivating ? { revokedAt: new Date() } : {}),
+        ...(input.isActive === true ? { revokedAt: null } : {}),
+      },
+    });
+
+    if (mustRevokeSessions) {
+      await tx.staffSession.updateMany({
+        where: {
+          userId: existing.userId,
+          activeCafeId: auth.activeCafeId,
+          revokedAt: null,
+        },
+        data: { revokedAt: new Date() },
+      });
+    }
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'staff.member_updated',
+      entityType: 'cafe_membership',
+      entityId: existing.id,
+      metadata: {
+        targetUserId: existing.userId,
+        previousRole: existing.role,
+        newRole: updated.role,
+        previousActive: existing.isActive,
+        newActive: updated.isActive,
+        sessionsRevoked: mustRevokeSessions,
+      },
+    });
+
+    return {
+      membershipId: updated.id,
+      userId: updated.userId,
+      role: updated.role,
+      isActive: updated.isActive,
+      pinVersion: updated.pinVersion,
+      revokedAt: updated.revokedAt?.toISOString() ?? null,
+    };
+  });
+}
+
+/**
+ * Owner-issued one-time password reset token.
+ * SECURITY: Rejects with 403 MULTI_CAFE_USER_RESET_FORBIDDEN if the target user
+ * holds an active membership in ANY other cafe, because passwords are shared
+ * across cafes.
+ */
+export async function issueStaffPasswordResetToken(
+  prisma: PrismaClient,
+  config: AuthConfig,
+  auth: StaffAuthContext,
+  targetUserId: string,
+) {
+  const targetMembership = await prisma.cafeMembership.findUnique({
+    where: {
+      cafeId_userId: {
+        cafeId: auth.activeCafeId,
+        userId: targetUserId,
+      },
+    },
+  });
+
+  if (!targetMembership || !targetMembership.isActive) {
+    throw new AppError(404, 'NOT_FOUND', 'Staff member not found in this cafe.');
+  }
+
+  const otherActiveMembership = await prisma.cafeMembership.findFirst({
+    where: {
+      userId: targetUserId,
+      isActive: true,
+      cafeId: { not: auth.activeCafeId },
+    },
+    select: { id: true },
+  });
+
+  if (otherActiveMembership) {
+    // Written outside any rolled-back transaction so the blocked attempt is durably audited.
+    await writeAuditLog(prisma, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'staff.password_reset_blocked_multi_cafe',
+      entityType: 'user',
+      entityId: targetUserId,
+    });
+    throw new AppError(
+      403,
+      'MULTI_CAFE_USER_RESET_FORBIDDEN',
+      'This user belongs to another cafe. Use operator recovery or verified self-service reset instead.',
+    );
+  }
+
+  const rawResetToken = generateOpaqueToken();
+  const tokenHash = hashToken(rawResetToken);
+  const expiresAt = new Date(Date.now() + config.resetTokenTtlMin * 60 * 1000);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.passwordResetToken.create({
+      data: {
+        userId: targetUserId,
+        cafeId: auth.activeCafeId,
+        issuedByUserId: auth.userId,
+        tokenHash,
+        expiresAt,
+      },
+    });
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'staff.password_reset_issued',
+      entityType: 'user',
+      entityId: targetUserId,
+      metadata: { expiresAt: expiresAt.toISOString() },
+    });
+  });
+
+  return {
+    resetToken: rawResetToken,
+    expiresAt: expiresAt.toISOString(),
+  };
+}
+
+/**
+ * Consumes a one-time reset token atomically, updates the Argon2id password,
+ * revokes ALL active sessions for that user across all cafes, and bumps
+ * pin_version on all memberships.
+ */
+export async function confirmPasswordReset(
+  prisma: PrismaClient,
+  rawResetToken: string,
+  newPassword: string,
+): Promise<void> {
+  const tokenHash = hashToken(rawResetToken);
+  const newPasswordHash = await hashPassword(newPassword);
+
+  await prisma.$transaction(async (tx) => {
+    const now = new Date();
+    const tokenRow = await tx.passwordResetToken.findUnique({
+      where: { tokenHash },
+    });
+
+    if (!tokenRow || tokenRow.consumedAt !== null || tokenRow.expiresAt <= now) {
+      throw new AppError(400, 'INVALID_RESET_TOKEN', 'Reset token is invalid or expired.');
+    }
+
+    // Atomic conditional consume prevents parallel reuse of the same token.
+    const consumed = await tx.passwordResetToken.updateMany({
+      where: {
+        id: tokenRow.id,
+        consumedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: { consumedAt: now },
+    });
+
+    if (consumed.count !== 1) {
+      throw new AppError(400, 'INVALID_RESET_TOKEN', 'Reset token is invalid or expired.');
+    }
+
+    await tx.user.update({
+      where: { id: tokenRow.userId },
+      data: { passwordHash: newPasswordHash },
+    });
+
+    await tx.staffSession.updateMany({
+      where: { userId: tokenRow.userId, revokedAt: null },
+      data: { revokedAt: now },
+    });
+
+    await tx.cafeMembership.updateMany({
+      where: { userId: tokenRow.userId, isActive: true },
+      data: { pinVersion: { increment: 1 } },
+    });
+
+    const memberships = await tx.cafeMembership.findMany({
+      where: { userId: tokenRow.userId },
+      select: { cafeId: true },
+    });
+
+    for (const m of memberships) {
+      await writeAuditLog(tx, {
+        cafeId: m.cafeId,
+        actorUserId: tokenRow.userId,
+        action: 'staff.password_reset_completed',
+        entityType: 'user',
+        entityId: tokenRow.userId,
+        metadata: { sessionsRevoked: true },
+      });
+    }
+  });
+}

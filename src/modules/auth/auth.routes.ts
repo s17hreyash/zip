@@ -1,0 +1,267 @@
+import type { IncomingMessage, Server, ServerResponse } from 'node:http';
+import type { PrismaClient } from '@prisma/client';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Logger } from 'pino';
+import { z } from 'zod';
+import { AppError } from '../../shared/types.js';
+import { listAuditLogs } from '../audit/audit.service.js';
+import {
+  authenticateStaffToken,
+  confirmPasswordReset,
+  getStaffMe,
+  issueStaffPasswordResetToken,
+  listCafeMembers,
+  loginStaff,
+  logoutStaff,
+  switchStaffCafe,
+  updateCafeMember,
+  type AuthConfig,
+} from './auth.service.js';
+import { requirePermission } from './rbac.js';
+
+export interface AuthRoutesDeps {
+  prisma: PrismaClient;
+  authConfig: AuthConfig;
+  cookieSecure: boolean;
+}
+
+const loginSchema = z
+  .object({
+    identifier: z.string().trim().min(3).max(200),
+    password: z.string().min(1).max(200),
+  })
+  .strict();
+
+const switchCafeSchema = z
+  .object({
+    cafeId: z.string().uuid(),
+  })
+  .strict();
+
+const updateMemberSchema = z
+  .object({
+    role: z.enum(['OWNER', 'MANAGER', 'BARISTA_STAFF']).optional(),
+    isActive: z.boolean().optional(),
+    permissionsJson: z.record(z.string(), z.unknown()).optional(),
+  })
+  .strict();
+
+const confirmResetSchema = z
+  .object({
+    token: z.string().min(20).max(200),
+    newPassword: z.string().min(10, 'Password must be at least 10 characters').max(200),
+  })
+  .strict();
+
+export function getStaffCookieName(cookieSecure: boolean): string {
+  return cookieSecure ? '__Host-zip_staff' : 'zip_staff';
+}
+
+export async function registerAuthRoutes(
+  app: FastifyInstance<Server, IncomingMessage, ServerResponse, Logger>,
+  deps: AuthRoutesDeps,
+) {
+  const cookieName = getStaffCookieName(deps.cookieSecure);
+
+  async function requireStaffAuth(req: FastifyRequest, _reply: FastifyReply) {
+    const rawCookie = req.cookies[cookieName];
+    if (!rawCookie) {
+      throw new AppError(401, 'UNAUTHENTICATED', 'Authentication required.');
+    }
+    const auth = await authenticateStaffToken(deps.prisma, rawCookie);
+    if (!auth) {
+      throw new AppError(401, 'UNAUTHENTICATED', 'Session is invalid or expired.');
+    }
+    req.staffAuth = auth;
+  }
+
+  app.post(
+    '/api/v1/auth/staff/login',
+    {
+      config: {
+        rateLimit: { max: 10, timeWindow: '1 minute' },
+      },
+    },
+    async (req, reply) => {
+      const parsed = loginSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid login request.');
+      }
+
+      const result = await loginStaff(deps.prisma, deps.authConfig, parsed.data);
+      reply.setCookie(cookieName, result.rawToken, {
+        httpOnly: true,
+        secure: deps.cookieSecure,
+        sameSite: 'lax',
+        path: '/',
+        expires: result.expiresAt,
+      });
+
+      return reply.code(200).send({
+        data: {
+          user: result.user,
+          activeCafe: result.activeCafe,
+          role: result.role,
+          authorizedCafes: result.authorizedCafes,
+        },
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/auth/staff/logout',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      await logoutStaff(deps.prisma, req.staffAuth!);
+      reply.clearCookie(cookieName, {
+        httpOnly: true,
+        secure: deps.cookieSecure,
+        sameSite: 'lax',
+        path: '/',
+      });
+      return reply.code(200).send({
+        data: { loggedOut: true },
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.get(
+    '/api/v1/auth/staff/me',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const me = await getStaffMe(deps.prisma, req.staffAuth!);
+      return reply.code(200).send({
+        data: me,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/auth/staff/switch-cafe',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const parsed = switchCafeSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid cafeId.');
+      }
+      const switched = await switchStaffCafe(deps.prisma, req.staffAuth!, parsed.data.cafeId);
+      return reply.code(200).send({
+        data: switched,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.get(
+    '/api/v1/staff/members',
+    { preHandler: [requireStaffAuth, requirePermission('staff.members.read')] },
+    async (req, reply) => {
+      const members = await listCafeMembers(deps.prisma, req.staffAuth!.activeCafeId);
+      return reply.code(200).send({
+        data: { members },
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.patch(
+    '/api/v1/staff/members/:id',
+    { preHandler: [requireStaffAuth, requirePermission('staff.members.manage')] },
+    async (req, reply) => {
+      const paramsParsed = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      const bodyParsed = updateMemberSchema.safeParse(req.body);
+      if (!paramsParsed.success || !bodyParsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid member update payload.');
+      }
+
+      const updateInput = {
+        ...(bodyParsed.data.role !== undefined ? { role: bodyParsed.data.role } : {}),
+        ...(bodyParsed.data.isActive !== undefined ? { isActive: bodyParsed.data.isActive } : {}),
+        ...(bodyParsed.data.permissionsJson !== undefined
+          ? { permissionsJson: bodyParsed.data.permissionsJson }
+          : {}),
+      };
+      const updated = await updateCafeMember(
+        deps.prisma,
+        req.staffAuth!,
+        paramsParsed.data.id,
+        updateInput,
+      );
+      return reply.code(200).send({
+        data: updated,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/members/:userId/password-reset-token',
+    {
+      preHandler: [requireStaffAuth, requirePermission('staff.password_reset.issue')],
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+    },
+    async (req, reply) => {
+      const paramsParsed = z.object({ userId: z.string().uuid() }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid userId.');
+      }
+      const issued = await issueStaffPasswordResetToken(
+        deps.prisma,
+        deps.authConfig,
+        req.staffAuth!,
+        paramsParsed.data.userId,
+      );
+      return reply.code(201).send({
+        data: issued,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/auth/staff/password-reset/confirm',
+    {
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+    },
+    async (req, reply) => {
+      const parsed = confirmResetSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid password reset request.');
+      }
+      await confirmPasswordReset(deps.prisma, parsed.data.token, parsed.data.newPassword);
+      return reply.code(200).send({
+        data: { reset: true },
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.get(
+    '/api/v1/staff/audit-logs',
+    { preHandler: [requireStaffAuth, requirePermission('audit_logs.read')] },
+    async (req, reply) => {
+      const queryParsed = z
+        .object({
+          limit: z.coerce.number().int().min(1).max(100).optional(),
+          cursor: z.string().regex(/^\d+$/).optional(),
+        })
+        .safeParse(req.query);
+      if (!queryParsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid pagination query.');
+      }
+      const logs = await listAuditLogs(
+        deps.prisma,
+        req.staffAuth!.activeCafeId,
+        queryParsed.data.limit,
+        queryParsed.data.cursor ? BigInt(queryParsed.data.cursor) : undefined,
+      );
+      return reply.code(200).send({
+        data: { logs },
+        meta: { requestId: req.id },
+      });
+    },
+  );
+}

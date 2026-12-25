@@ -10,7 +10,7 @@ loadDotEnvIfPresent('.env');
 
 describe('M0 — Foundation (App, Env, Redaction)', () => {
   it('GET /health/live returns 200', async () => {
-    const app = buildApp({
+    const app = await buildApp({
       logger: createLogger('silent'),
       checkDatabaseReady: async () => true,
     });
@@ -21,7 +21,7 @@ describe('M0 — Foundation (App, Env, Redaction)', () => {
   });
 
   it('GET /health/ready returns 503 when database is unreachable', async () => {
-    const app = buildApp({
+    const app = await buildApp({
       logger: createLogger('silent'),
       checkDatabaseReady: async () => {
         throw new Error('connection refused');
@@ -121,7 +121,7 @@ describe('M0 — Foundation (App, Env, Redaction)', () => {
         cb();
       },
     });
-    const app = buildApp({
+    const app = await buildApp({
       logger: createLogger('info', sink),
       checkDatabaseReady: async () => true,
     });
@@ -182,7 +182,7 @@ describe('M0 — Foundation (App, Env, Redaction)', () => {
         cb();
       },
     });
-    const app = buildApp({
+    const app = await buildApp({
       logger: createLogger('info', sink),
       checkDatabaseReady: async () => true,
     });
@@ -246,7 +246,7 @@ describe('M0 — PostgreSQL Integration & DB Constraints', () => {
     }
     const prisma = createPrismaClient(testDbUrl);
     try {
-      const app = buildApp({
+      const app = await buildApp({
         logger: createLogger('silent'),
         checkDatabaseReady: async () => {
           await prisma.$queryRaw`SELECT 1`;
