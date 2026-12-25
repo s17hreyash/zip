@@ -64,6 +64,115 @@ describe('M0 — Foundation (App, Env, Redaction)', () => {
     expect(rawOutput).not.toContain('user:secret');
     expect(rawOutput).toContain('[REDACTED]');
   });
+
+  it('logger redacts phones, OTPs, PINs, and tokens at ANY depth including inside arrays', () => {
+    let rawOutput = '';
+    const sink = new Writable({
+      write(chunk, _encoding, cb) {
+        rawOutput += chunk.toString();
+        cb();
+      },
+    });
+    const logger = createLogger('info', sink);
+    logger.info({
+      level1: {
+        level2: {
+          level3: {
+            phone: '+919876543210',
+            otp: '654321',
+            pin: '9988',
+          },
+        },
+      },
+      customers: [{ phoneNormalized: '+919876500001' }, { contact: { phone: '+919876500002' } }],
+      nestedArrays: [
+        [
+          {
+            trackingToken: 'trk_deep_secret_111',
+            receiptQrToken: 'rcp_deep_secret_222',
+            tableQrToken: 'tbl_deep_secret_333',
+            resetToken: 'rst_deep_secret_444',
+          },
+        ],
+      ],
+    });
+
+    for (const secret of [
+      '9876543210',
+      '654321',
+      '9988',
+      '9876500001',
+      '9876500002',
+      'trk_deep_secret_111',
+      'rcp_deep_secret_222',
+      'tbl_deep_secret_333',
+      'rst_deep_secret_444',
+    ]) {
+      expect(rawOutput).not.toContain(secret);
+    }
+    expect(rawOutput).toContain('[REDACTED]');
+  });
+
+  it('request logs redact tracking, receipt QR, table QR, reset tokens and strip query strings', async () => {
+    let rawOutput = '';
+    const sink = new Writable({
+      write(chunk, _encoding, cb) {
+        rawOutput += chunk.toString();
+        cb();
+      },
+    });
+    const app = buildApp({
+      logger: createLogger('info', sink),
+      checkDatabaseReady: async () => true,
+    });
+
+    app.get('/api/v1/public/orders/:trackingToken', async () => ({ ok: true }));
+    app.get('/api/v1/public/orders/:trackingToken/stream', async () => ({ ok: true }));
+    app.post('/api/v1/public/receipts/:receiptQrToken/claim', async () => ({ ok: true }));
+    app.get('/api/v1/public/:cafeSlug/tables/:qrToken', async () => ({ ok: true }));
+    app.post('/api/v1/auth/staff/password-reset/:resetToken', async () => ({ ok: true }));
+
+    await app.inject({
+      method: 'GET',
+      url: '/api/v1/public/orders/trk_live_secret_abc?phone=%2B919876543210&foo=bar',
+    });
+    await app.inject({
+      method: 'GET',
+      url: '/api/v1/public/orders/trk_live_secret_mno/stream?lastEventId=12',
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/public/receipts/rcp_live_secret_def/claim?token=qs_secret_999',
+    });
+    await app.inject({
+      method: 'GET',
+      url: '/api/v1/public/demo-cafe/tables/tbl_live_secret_ghi?session=xyz_secret',
+    });
+    await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/staff/password-reset/rst_live_secret_jkl?debug=1',
+    });
+
+    await app.close();
+
+    for (const leaked of [
+      'trk_live_secret_abc',
+      'trk_live_secret_mno',
+      'rcp_live_secret_def',
+      'tbl_live_secret_ghi',
+      'rst_live_secret_jkl',
+      '9876543210',
+      'foo=bar',
+      'qs_secret_999',
+      'xyz_secret',
+      'lastEventId=12',
+      'debug=1',
+      '?',
+    ]) {
+      expect(rawOutput).not.toContain(leaked);
+    }
+    expect(rawOutput).toContain('[REDACTED]');
+  });
 });
 
 describe('M0 — PostgreSQL Integration & DB Constraints', () => {
@@ -157,6 +266,259 @@ describe('M0 — PostgreSQL Integration & DB Constraints', () => {
         await prisma.menuItem.deleteMany({ where: { cafeId: cafeBId } });
         await prisma.menuCategory.deleteMany({ where: { cafeId: cafeBId } });
         await prisma.cafe.deleteMany({ where: { id: cafeBId } });
+      }
+      await prisma.$disconnect();
+    }
+  });
+
+  it('composite FKs prevent cross-cafe links for orders, payments, and invoices', async () => {
+    if (!testDbUrl) {
+      throw new Error('TEST_DATABASE_URL is not set.');
+    }
+    const prisma = createPrismaClient(testDbUrl);
+    const suffix = randomUUID().slice(0, 6);
+    let cafeAId: string | undefined;
+    let cafeBId: string | undefined;
+
+    try {
+      const cafeA = await prisma.cafe.create({
+        data: { slug: `xcafe-a-${suffix}`, name: 'XCafe A', invoiceCafeCode: 'X1' },
+      });
+      const cafeB = await prisma.cafe.create({
+        data: { slug: `xcafe-b-${suffix}`, name: 'XCafe B', invoiceCafeCode: 'X2' },
+      });
+      cafeAId = cafeA.id;
+      cafeBId = cafeB.id;
+
+      // Entities belonging to Cafe B
+      const customerB = await prisma.customer.create({
+        data: {
+          cafeId: cafeB.id,
+          phoneNormalized: `+9198000${Math.floor(10000 + Math.random() * 89999)}`,
+          phoneVerificationStatus: 'VERIFIED_WHATSAPP',
+        },
+      });
+      const tableB = await prisma.cafeTable.create({
+        data: { cafeId: cafeB.id, tableLabel: 'T1', qrTokenHash: randomUUID() },
+      });
+      const sessionB = await prisma.tableSession.create({
+        data: { cafeId: cafeB.id, tableId: tableB.id },
+      });
+      const deviceB = await prisma.device.create({
+        data: {
+          cafeId: cafeB.id,
+          deviceCode: 'D1',
+          label: 'B Counter',
+          deviceType: 'POS_COUNTER',
+          osPlatform: 'windows',
+        },
+      });
+      const menuVersionB = await prisma.menuVersion.create({
+        data: { cafeId: cafeB.id, versionNumber: 1, isPublished: true, snapshotJson: {} },
+      });
+      const seriesB = await prisma.invoiceSeries.create({
+        data: { cafeId: cafeB.id, deviceId: deviceB.id, financialYear: '2627', prefix: 'X2D1/2627' },
+      });
+      const orderB = await prisma.order.create({
+        data: {
+          cafeId: cafeB.id,
+          businessDate: new Date('2026-12-25'),
+          orderNumber: 'D1-001',
+          channel: 'COUNTER',
+          orderStatus: 'COMPLETED',
+          idempotencyKey: randomUUID(),
+          subtotalPaise: 10000,
+          totalPaise: 10000,
+          taxPricingModeSnapshot: 'INCLUSIVE',
+        },
+      });
+
+      // Entities belonging to Cafe A
+      const deviceA = await prisma.device.create({
+        data: {
+          cafeId: cafeA.id,
+          deviceCode: 'D1',
+          label: 'A Counter',
+          deviceType: 'POS_COUNTER',
+          osPlatform: 'windows',
+        },
+      });
+      const seriesA = await prisma.invoiceSeries.create({
+        data: { cafeId: cafeA.id, deviceId: deviceA.id, financialYear: '2627', prefix: 'X1D1/2627' },
+      });
+
+      // Orders cross-cafe links
+      await expect(
+        prisma.order.create({
+          data: {
+            cafeId: cafeA.id,
+            customerId: customerB.id,
+            businessDate: new Date('2026-12-25'),
+            orderNumber: 'D1-101',
+            channel: 'TAKEAWAY',
+            orderStatus: 'PREPARING',
+            idempotencyKey: randomUUID(),
+            subtotalPaise: 10000,
+            totalPaise: 10000,
+            taxPricingModeSnapshot: 'INCLUSIVE',
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      await expect(
+        prisma.order.create({
+          data: {
+            cafeId: cafeA.id,
+            tableId: tableB.id,
+            businessDate: new Date('2026-12-25'),
+            orderNumber: 'D1-102',
+            channel: 'TABLE_QR',
+            orderStatus: 'PREPARING',
+            idempotencyKey: randomUUID(),
+            subtotalPaise: 10000,
+            totalPaise: 10000,
+            taxPricingModeSnapshot: 'INCLUSIVE',
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      await expect(
+        prisma.order.create({
+          data: {
+            cafeId: cafeA.id,
+            menuVersionId: menuVersionB.id,
+            businessDate: new Date('2026-12-25'),
+            orderNumber: 'D1-103',
+            channel: 'COUNTER',
+            orderStatus: 'PREPARING',
+            idempotencyKey: randomUUID(),
+            subtotalPaise: 10000,
+            totalPaise: 10000,
+            taxPricingModeSnapshot: 'INCLUSIVE',
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      await expect(
+        prisma.order.create({
+          data: {
+            cafeId: cafeA.id,
+            originDeviceId: deviceB.id,
+            businessDate: new Date('2026-12-25'),
+            orderNumber: 'D1-104',
+            channel: 'COUNTER',
+            orderStatus: 'PREPARING',
+            idempotencyKey: randomUUID(),
+            subtotalPaise: 10000,
+            totalPaise: 10000,
+            taxPricingModeSnapshot: 'INCLUSIVE',
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      // Payments cross-cafe links
+      await expect(
+        prisma.payment.create({
+          data: {
+            cafeId: cafeA.id,
+            orderId: orderB.id,
+            method: 'CASH',
+            status: 'PAID',
+            amountPaise: 10000,
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      await expect(
+        prisma.payment.create({
+          data: {
+            cafeId: cafeA.id,
+            tableSessionId: sessionB.id,
+            method: 'UPI',
+            status: 'PAID',
+            amountPaise: 10000,
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      // Invoices cross-cafe links
+      await expect(
+        prisma.invoice.create({
+          data: {
+            cafeId: cafeA.id,
+            orderId: orderB.id,
+            invoiceSeriesId: seriesA.id,
+            deviceId: deviceA.id,
+            financialYear: '2627',
+            sequenceNumber: 1,
+            invoiceNumber: 'X1D1/2627/000001',
+            taxableAmountPaise: 10000,
+            totalPaise: 10000,
+            issuedAt: new Date(),
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      await expect(
+        prisma.invoice.create({
+          data: {
+            cafeId: cafeA.id,
+            tableSessionId: sessionB.id,
+            invoiceSeriesId: seriesA.id,
+            deviceId: deviceA.id,
+            financialYear: '2627',
+            sequenceNumber: 2,
+            invoiceNumber: 'X1D1/2627/000002',
+            taxableAmountPaise: 10000,
+            totalPaise: 10000,
+            issuedAt: new Date(),
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+
+      // Cafe A invoice referencing Cafe B invoice_series
+      const orderA = await prisma.order.create({
+        data: {
+          cafeId: cafeA.id,
+          businessDate: new Date('2026-12-25'),
+          orderNumber: 'D1-105',
+          channel: 'COUNTER',
+          orderStatus: 'COMPLETED',
+          idempotencyKey: randomUUID(),
+          subtotalPaise: 10000,
+          totalPaise: 10000,
+          taxPricingModeSnapshot: 'INCLUSIVE',
+        },
+      });
+      await expect(
+        prisma.invoice.create({
+          data: {
+            cafeId: cafeA.id,
+            orderId: orderA.id,
+            invoiceSeriesId: seriesB.id,
+            deviceId: deviceA.id,
+            financialYear: '2627',
+            sequenceNumber: 3,
+            invoiceNumber: 'X1D1/2627/000003',
+            taxableAmountPaise: 10000,
+            totalPaise: 10000,
+            issuedAt: new Date(),
+          },
+        }),
+      ).rejects.toThrow(/foreign key|P2003/i);
+    } finally {
+      for (const id of [cafeAId, cafeBId]) {
+        if (!id) continue;
+        await prisma.payment.deleteMany({ where: { cafeId: id } });
+        await prisma.invoice.deleteMany({ where: { cafeId: id } });
+        await prisma.order.deleteMany({ where: { cafeId: id } });
+        await prisma.tableSession.deleteMany({ where: { cafeId: id } });
+        await prisma.cafeTable.deleteMany({ where: { cafeId: id } });
+        await prisma.invoiceSeries.deleteMany({ where: { cafeId: id } });
+        await prisma.menuVersion.deleteMany({ where: { cafeId: id } });
+        await prisma.customer.deleteMany({ where: { cafeId: id } });
+        await prisma.device.deleteMany({ where: { cafeId: id } });
+        await prisma.cafe.deleteMany({ where: { id } });
       }
       await prisma.$disconnect();
     }
