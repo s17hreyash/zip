@@ -233,6 +233,142 @@ export async function switchStaffCafe(
   };
 }
 
+export interface InviteMemberInput {
+  email: string;
+  fullName: string;
+  role: StaffRole;
+  permissionsJson?: Record<string, unknown>;
+}
+
+/**
+ * Invites a staff member to the Owner's active cafe.
+ * SECURITY:
+ * - Never accepts or assigns a default password.
+ * - If the email already belongs to an existing account (e.g. at another cafe),
+ *   NO invite/reset token is generated and the password is NEVER touched or revealed.
+ *   They simply log in with their existing password and switch cafes.
+ * - If the email is new, creates the user with an unusable random Argon2id hash
+ *   and issues a single-use 30-minute token so they set their own password.
+ */
+export async function inviteCafeMember(
+  prisma: PrismaClient,
+  config: AuthConfig,
+  auth: StaffAuthContext,
+  input: InviteMemberInput,
+) {
+  const emailNormalized = input.email.trim().toLowerCase();
+
+  return prisma.$transaction(async (tx) => {
+    const existingUser = await tx.user.findUnique({
+      where: { email: emailNormalized },
+      include: {
+        memberships: {
+          where: { cafeId: auth.activeCafeId },
+          select: { id: true, isActive: true },
+        },
+      },
+    });
+
+    if (existingUser) {
+      const local = existingUser.memberships[0];
+      if (local && local.isActive) {
+        throw new AppError(409, 'ALREADY_MEMBER', 'This user is already an active member of this cafe.');
+      }
+
+      const membership = local
+        ? await tx.cafeMembership.update({
+            where: { id: local.id },
+            data: {
+              role: input.role,
+              isActive: true,
+              revokedAt: null,
+              permissionsJson: (input.permissionsJson ?? {}) as object,
+              pinVersion: { increment: 1 },
+            },
+          })
+        : await tx.cafeMembership.create({
+            data: {
+              cafeId: auth.activeCafeId,
+              userId: existingUser.id,
+              role: input.role,
+              permissionsJson: (input.permissionsJson ?? {}) as object,
+            },
+          });
+
+      await writeAuditLog(tx, {
+        cafeId: auth.activeCafeId,
+        actorUserId: auth.userId,
+        actorRole: auth.role,
+        action: 'staff.member_invited_existing_account',
+        entityType: 'cafe_membership',
+        entityId: membership.id,
+        metadata: { targetUserId: existingUser.id, role: input.role },
+      });
+
+      return {
+        membershipId: membership.id,
+        userId: existingUser.id,
+        role: membership.role,
+        existingAccount: true,
+        inviteToken: null,
+        expiresAt: null,
+      };
+    }
+
+    // Brand-new account: unusable random Argon2id secret + one-time set-password token.
+    const unusableRandomHash = await hashPassword(generateOpaqueToken());
+    const newUser = await tx.user.create({
+      data: {
+        email: emailNormalized,
+        fullName: input.fullName.trim(),
+        passwordHash: unusableRandomHash,
+      },
+    });
+
+    const membership = await tx.cafeMembership.create({
+      data: {
+        cafeId: auth.activeCafeId,
+        userId: newUser.id,
+        role: input.role,
+        permissionsJson: (input.permissionsJson ?? {}) as object,
+      },
+    });
+
+    const rawInviteToken = generateOpaqueToken();
+    const tokenHash = hashToken(rawInviteToken);
+    const expiresAt = new Date(Date.now() + config.resetTokenTtlMin * 60 * 1000);
+
+    await tx.passwordResetToken.create({
+      data: {
+        userId: newUser.id,
+        cafeId: auth.activeCafeId,
+        issuedByUserId: auth.userId,
+        tokenHash,
+        expiresAt,
+      },
+    });
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'staff.member_invited',
+      entityType: 'cafe_membership',
+      entityId: membership.id,
+      metadata: { targetUserId: newUser.id, role: input.role },
+    });
+
+    return {
+      membershipId: membership.id,
+      userId: newUser.id,
+      role: membership.role,
+      existingAccount: false,
+      inviteToken: rawInviteToken,
+      expiresAt: expiresAt.toISOString(),
+    };
+  });
+}
+
 export async function listCafeMembers(prisma: PrismaClient, cafeId: string) {
   const rows = await prisma.cafeMembership.findMany({
     where: { cafeId },

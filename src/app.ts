@@ -5,6 +5,8 @@ import Fastify from 'fastify';
 import type { Logger } from 'pino';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import type { AuthConfig } from './modules/auth/auth.service.js';
+import { registerCafeRoutes } from './modules/cafes/cafes.routes.js';
+import { registerMenuRoutes } from './modules/menu/menu.routes.js';
 import { hashToken } from './shared/crypto.js';
 import { sanitizeUrlForLog } from './shared/logger.js';
 import { buildOriginCheckHook } from './shared/origin-check.js';
@@ -154,6 +156,14 @@ export async function buildApp(deps: AppDependencies) {
     await registerAuthRoutes(app, {
       prisma: deps.prisma,
       authConfig: deps.authConfig ?? { sessionTtlHours: 24, resetTokenTtlMin: 30 },
+      cookieSecure: deps.cookieSecure ?? false,
+    });
+    await registerCafeRoutes(app, {
+      prisma: deps.prisma,
+      cookieSecure: deps.cookieSecure ?? false,
+    });
+    await registerMenuRoutes(app, {
+      prisma: deps.prisma,
       cookieSecure: deps.cookieSecure ?? false,
     });
   }

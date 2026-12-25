@@ -9,6 +9,7 @@ import {
   authenticateStaffToken,
   confirmPasswordReset,
   getStaffMe,
+  inviteCafeMember,
   issueStaffPasswordResetToken,
   listCafeMembers,
   loginStaff,
@@ -35,6 +36,15 @@ const loginSchema = z
 const switchCafeSchema = z
   .object({
     cafeId: z.string().uuid(),
+  })
+  .strict();
+
+const inviteMemberSchema = z
+  .object({
+    email: z.string().trim().toLowerCase().email().max(200),
+    fullName: z.string().trim().min(2).max(120),
+    role: z.enum(['OWNER', 'MANAGER', 'BARISTA_STAFF']),
+    permissionsJson: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
@@ -163,6 +173,35 @@ export async function registerAuthRoutes(
       const switched = await switchStaffCafe(deps.prisma, req.staffAuth!, parsed.data.cafeId);
       return reply.code(200).send({
         data: switched,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/members',
+    { preHandler: [requireStaffAuth, requirePermission('staff.members.manage')] },
+    async (req, reply) => {
+      const parsed = inviteMemberSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid staff invite payload.');
+      }
+      const inviteInput = {
+        email: parsed.data.email,
+        fullName: parsed.data.fullName,
+        role: parsed.data.role,
+        ...(parsed.data.permissionsJson !== undefined
+          ? { permissionsJson: parsed.data.permissionsJson }
+          : {}),
+      };
+      const invited = await inviteCafeMember(
+        deps.prisma,
+        deps.authConfig,
+        req.staffAuth!,
+        inviteInput,
+      );
+      return reply.code(201).send({
+        data: invited,
         meta: { requestId: req.id },
       });
     },
