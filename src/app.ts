@@ -8,6 +8,7 @@ import type { AuthConfig } from './modules/auth/auth.service.js';
 import { registerCafeRoutes } from './modules/cafes/cafes.routes.js';
 import { registerCustomerRoutes } from './modules/customers/customers.routes.js';
 import type { CustomerAuthConfig } from './modules/customers/customers.service.js';
+import { registerKitchenRoutes } from './modules/kitchen/kitchen.routes.js';
 import { registerMenuRoutes } from './modules/menu/menu.routes.js';
 import { registerOrderRoutes } from './modules/orders/orders.routes.js';
 import type { WhatsAppAdapter } from './modules/whatsapp/whatsapp.adapter.js';
@@ -247,6 +248,10 @@ export async function buildApp(deps: AppDependencies) {
       cookieSecure: deps.cookieSecure ?? false,
       trackingTokenSecret:
         deps.trackingTokenSecret ?? 'zip-dev-only-tracking-token-secret-do-not-use-in-prod',
+    });
+    await registerKitchenRoutes(app, {
+      prisma: deps.prisma,
+      cookieSecure: deps.cookieSecure ?? false,
     });
     if (deps.whatsappAdapter) {
       await registerCustomerRoutes(app, {

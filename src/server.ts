@@ -1,6 +1,8 @@
 import { buildApp } from './app.js';
+import { runCafeOfflineSweep } from './modules/kitchen/kitchen.service.js';
 import {
   runOrderAckExpiry,
+  runPreArrivalAutoPromote,
   runTableSessionAutoClose,
   runUnacceptedOrderExpiry,
 } from './modules/orders/orders.service.js';
@@ -52,6 +54,8 @@ async function main(): Promise<void> {
     try {
       await runOrderAckExpiry(prisma);
       await runUnacceptedOrderExpiry(prisma);
+      await runPreArrivalAutoPromote(prisma);
+      await runCafeOfflineSweep(prisma);
       await runTableSessionAutoClose(prisma);
     } catch (err) {
       logger.error({ err }, 'Order maintenance ticker error');

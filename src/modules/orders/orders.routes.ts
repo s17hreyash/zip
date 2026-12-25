@@ -19,7 +19,9 @@ import {
   getStaffOrderById,
   listCustomerOrders,
   listStaffOrders,
+  markCustomerArrived,
   placePublicOrder,
+  recordApproachingPing,
   rejectOrder,
   transitionOrderByStaff,
 } from './orders.service.js';
@@ -215,6 +217,56 @@ export async function registerOrderRoutes(
       );
       return reply.code(200).send({
         data: order,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  // Pre-arrival "I've arrived" button (promotes NOT_YET -> PREPARING immediately)
+  app.post(
+    '/api/v1/public/orders/:trackingToken/arrived',
+    { preHandler: [requireCustomerAuth] },
+    async (req, reply) => {
+      const params = z.object({ trackingToken: z.string().min(10).max(200) }).safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid tracking token.');
+      }
+      const order = await markCustomerArrived(
+        deps.prisma,
+        req.customerAuth!,
+        params.data.trackingToken,
+      );
+      return reply.code(200).send({
+        data: order,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  // Stage 1 display-only foreground "Approaching" ping (NEVER alters scheduledPrepAt!)
+  app.post(
+    '/api/v1/public/orders/:trackingToken/approaching',
+    { preHandler: [requireCustomerAuth] },
+    async (req, reply) => {
+      const params = z.object({ trackingToken: z.string().min(10).max(200) }).safeParse(req.params);
+      const body = z
+        .object({
+          approxDistanceMeters: z.number().int().min(0).max(50_000).optional(),
+        })
+        .strict()
+        .optional()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid approaching payload.');
+      }
+      const result = await recordApproachingPing(
+        deps.prisma,
+        req.customerAuth!,
+        params.data.trackingToken,
+        body.data?.approxDistanceMeters,
+      );
+      return reply.code(200).send({
+        data: result,
         meta: { requestId: req.id },
       });
     },

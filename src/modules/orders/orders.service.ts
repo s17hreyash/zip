@@ -1589,6 +1589,178 @@ export async function runUnacceptedOrderExpiry(
 }
 
 /**
+ * Durable pre-arrival auto-promote ticker: transitions NOT_YET orders whose
+ * scheduled_prep_at <= now directly to PREPARING ("Make now") using FOR UPDATE SKIP LOCKED.
+ */
+export async function runPreArrivalAutoPromote(
+  prisma: PrismaClient,
+  now = new Date(),
+): Promise<number> {
+  return prisma.$transaction(async (tx) => {
+    const due = await tx.$queryRaw<Array<{ id: string; cafe_id: string }>>`
+      SELECT o.id, o.cafe_id
+      FROM orders o
+      INNER JOIN pre_arrival_details pad ON pad.order_id = o.id AND pad.cafe_id = o.cafe_id
+      WHERE o.order_status = 'NOT_YET'
+        AND pad.scheduled_prep_at <= ${now}
+      ORDER BY pad.scheduled_prep_at ASC
+      LIMIT 100
+      FOR UPDATE OF o SKIP LOCKED
+    `;
+
+    for (const row of due) {
+      await tx.order.update({
+        where: { id: row.id },
+        data: {
+          orderStatus: 'PREPARING',
+          preparingStartedAt: now,
+        },
+      });
+      await tx.orderStatusEvent.create({
+        data: {
+          cafeId: row.cafe_id,
+          orderId: row.id,
+          fromStatus: 'NOT_YET',
+          toStatus: 'PREPARING',
+          actorType: 'system',
+          reason: 'SCHEDULED_PREP_DUE',
+        },
+      });
+    }
+    return due.length;
+  });
+}
+
+/**
+ * Customer taps "I've arrived" (D-05 / D-08): stamps customer_arrived_at and
+ * immediately promotes NOT_YET -> PREPARING ("Make now").
+ */
+export async function markCustomerArrived(
+  prisma: PrismaClient,
+  customerAuth: CustomerAuthContext,
+  rawTrackingToken: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const order = await tx.order.findUnique({
+      where: { trackingTokenHash: hashToken(rawTrackingToken) },
+      select: { id: true, cafeId: true, customerId: true },
+    });
+    if (!order || order.cafeId !== customerAuth.cafeId || order.customerId !== customerAuth.customerId) {
+      throw new AppError(404, 'NOT_FOUND', 'Order not found.');
+    }
+
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id}::uuid FOR UPDATE`;
+    const locked = await tx.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { preArrivalDetail: true },
+    });
+
+    if (!locked.preArrivalDetail) {
+      throw new AppError(400, 'NOT_PRE_ARRIVAL_ORDER', 'Arrival confirmation applies only to pre-arrival orders.');
+    }
+    if (['EXPIRED', 'REJECTED', 'CANCELLED', 'COMPLETED'].includes(locked.orderStatus)) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `Cannot mark arrival for order in status ${locked.orderStatus}.`,
+      );
+    }
+
+    const now = new Date();
+    await tx.preArrivalDetail.update({
+      where: { orderId: locked.id },
+      data: { customerArrivedAt: locked.preArrivalDetail.customerArrivedAt ?? now },
+    });
+
+    if (locked.orderStatus === 'NOT_YET') {
+      await tx.order.update({
+        where: { id: locked.id },
+        data: { orderStatus: 'PREPARING', preparingStartedAt: now },
+      });
+      await tx.orderStatusEvent.create({
+        data: {
+          cafeId: locked.cafeId,
+          orderId: locked.id,
+          fromStatus: 'NOT_YET',
+          toStatus: 'PREPARING',
+          actorType: 'customer',
+          reason: 'CUSTOMER_ARRIVED',
+        },
+      });
+    }
+
+    const updated = await tx.order.findUniqueOrThrow({
+      where: { id: locked.id },
+      include: PUBLIC_ORDER_INCLUDE,
+    });
+    return serializePublicOrder(updated);
+  });
+}
+
+/**
+ * Stage 1 display-only foreground location ping (D-05 / BR-17):
+ * sets isApproaching = true and optional approxDistanceMeters for staff visibility.
+ * NEVER modifies scheduledPrepAt. Cleared automatically on READY/COMPLETED/CANCELLED/EXPIRED.
+ */
+export async function recordApproachingPing(
+  prisma: PrismaClient,
+  customerAuth: CustomerAuthContext,
+  rawTrackingToken: string,
+  approxDistanceMeters?: number,
+) {
+  return prisma.$transaction(async (tx) => {
+    const order = await tx.order.findUnique({
+      where: { trackingTokenHash: hashToken(rawTrackingToken) },
+      select: { id: true, cafeId: true, customerId: true },
+    });
+    if (!order || order.cafeId !== customerAuth.cafeId || order.customerId !== customerAuth.customerId) {
+      throw new AppError(404, 'NOT_FOUND', 'Order not found.');
+    }
+
+    await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id}::uuid FOR UPDATE`;
+    const locked = await tx.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { preArrivalDetail: true },
+    });
+
+    if (!locked.preArrivalDetail) {
+      throw new AppError(400, 'NOT_PRE_ARRIVAL_ORDER', 'Approaching pings apply only to pre-arrival orders.');
+    }
+    if (['READY', 'OUT_FOR_DELIVERY', 'EXPIRED', 'REJECTED', 'CANCELLED', 'COMPLETED'].includes(locked.orderStatus)) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `Cannot send approaching ping for order in status ${locked.orderStatus}.`,
+      );
+    }
+
+    const now = new Date();
+    const updatedPad = await tx.preArrivalDetail.update({
+      where: { orderId: locked.id },
+      data: {
+        liveLocationOptedIn: true,
+        isApproaching: true,
+        approxDistanceMeters: approxDistanceMeters ?? null,
+        lastLocationPingAt: now,
+        // Intentionally NEVER touches scheduledPrepAt!
+      },
+      select: {
+        isApproaching: true,
+        approxDistanceMeters: true,
+        lastLocationPingAt: true,
+        scheduledPrepAt: true,
+      },
+    });
+
+    return {
+      orderId: locked.id,
+      isApproaching: updatedPad.isApproaching,
+      scheduledPrepAt: updatedPad.scheduledPrepAt.toISOString(),
+    };
+  });
+}
+
+/**
  * Durable table session auto-close ticker:
  * - Closes settled sessions after tableSessionSettledCloseMin (ALL_ORDERS_SETTLED).
  * - Closes idle sessions after tableSessionIdleCloseMin (IDLE_TIMEOUT).
