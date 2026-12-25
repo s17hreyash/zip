@@ -18,6 +18,7 @@ import {
   getTableSessionUpiQr,
   issueOrderInvoice,
   issueTableSessionInvoice,
+  listTableSessions,
   recordOrderPayment,
   recordRefund,
   recordTableSessionPayment,
@@ -207,6 +208,28 @@ export async function registerBillingRoutes(
   });
 
   // --- Table Session Consolidated Billing ---
+
+  app.get(
+    '/api/v1/staff/table-sessions',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const query = z
+        .object({
+          unpaidOnly: z.enum(['true', 'false']).optional(),
+        })
+        .safeParse(req.query);
+      if (!query.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid query parameter.');
+      }
+      const sessions = await listTableSessions(deps.prisma, req.staffAuth!, {
+        unpaidOnly: query.data.unpaidOnly === 'true',
+      });
+      return reply.code(200).send({
+        data: { sessions },
+        meta: { requestId: req.id },
+      });
+    },
+  );
 
   app.post(
     '/api/v1/staff/table-sessions/:sessionId/discount',

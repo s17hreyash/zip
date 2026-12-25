@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.ZIP — Counter, Payments, Table Bills &amp; Day-End</title>
+  <link rel="stylesheet" href="/test/styles.css">
+</head>
+<body>
+  <nav><a href="/test">Home</a> <a href="/test/customer">Customer</a> <a href="/test/kitchen">Kitchen</a></nav>
+  <h1>Counter, Payments, Unpaid Table Bills &amp; Day-End (Plain Test Screen)</h1>
+  <div id="status" class="hidden"></div>
+
+  <section id="loginSection">
+    <h2>Staff Sign-In</h2>
+    <div class="row">
+      <label>Email: <input id="loginEmail" placeholder="owner@demo.local"></label>
+      <label>Password: <input id="loginPass" type="password"></label>
+      <button id="loginBtn" class="primary">Sign In</button>
+    </div>
+  </section>
+
+  <div id="appSection" class="hidden">
+    <section class="row">
+      <strong id="staffWho"></strong>
+      <label>Active Device: <select id="deviceSelect"></select></label>
+      <button id="refreshAllBtn" class="primary">Refresh All</button>
+      <button id="logoutBtn">Log out</button>
+    </section>
+
+    <section>
+      <h2>1. Unpaid Table Bills</h2>
+      <div class="row">
+        <label><input type="checkbox" id="unpaidOnlyToggle" checked> Show unpaid / pending only</label>
+        <button id="refreshTablesBtn">Refresh Table Bills</button>
+      </div>
+      <div id="tableSessionsBox" class="muted">No table sessions yet.</div>
+    </section>
+
+    <section>
+      <h2>2. Counter Walk-In Order</h2>
+      <div class="row">
+        <label>Customer phone (optional): <input id="walkPhone" placeholder="+91..."></label>
+        <label>Name (optional): <input id="walkName"></label>
+      </div>
+      <div id="menuBox" class="muted">Load cafe menu via Refresh All.</div>
+    </section>
+
+    <section>
+      <h2>3. Orders, Payments, Discounts, Waive &amp; Invoices</h2>
+      <div id="ordersBox" class="muted">No orders yet.</div>
+    </section>
+
+    <section>
+      <h2>4. Day-End Closing</h2>
+      <div class="row">
+        <label>Business date: <input id="dayEndDate" type="date"></label>
+        <button id="previewDayEndBtn">Preview</button>
+      </div>
+      <div id="dayEndPreviewBox" class="muted">Click Preview to check day-end totals.</div>
+      <div class="row">
+        <label>Counted cash (Rs): <input id="countedCashRs" type="number" step="0.01" min="0" value="0"></label>
+        <label>Override reason (if needed): <input id="overrideReason" placeholder="Optional unless blocked"></label>
+        <button id="closeDayEndBtn" class="primary">Close Day-End</button>
+      </div>
+    </section>
+
+    <section>
+      <h2>5. Quick Setup (Owner / Manager)</h2>
+      <div class="grid">
+        <div class="card">
+          <h3>Register Device</h3>
+          <div class="row"><input id="setupDevCode" placeholder="Code e.g. C1" maxlength="2"><input id="setupDevLabel" placeholder="Counter PC"><button id="addDevBtn">Add Device</button></div>
+        </div>
+        <div class="card">
+          <h3>Create Table &amp; QR Link</h3>
+          <div class="row"><input id="setupTblLabel" placeholder="T1"><button id="addTblBtn">Add Table</button></div>
+          <div id="tblQrResult" class="muted"></div>
+        </div>
+        <div class="card">
+          <h3>UPI Settings (Owner only)</h3>
+          <div class="row"><input id="setupUpiId" placeholder="cafe@okicici"><input id="setupUpiName" placeholder="Demo Cafe"><button id="saveUpiBtn">Save UPI</button></div>
+        </div>
+        <div class="card">
+          <h3>Add Menu Item &amp; Publish</h3>
+          <div class="row"><input id="setupCatName" placeholder="Coffee"><button id="addCatBtn">Add Category</button></div>
+          <div class="row"><select id="setupCatSelect"></select><input id="setupItemName" placeholder="Cold Coffee"><input id="setupItemRs" type="number" step="1" placeholder="Price Rs"><button id="addItemBtn">Add Item</button></div>
+          <div class="row"><button id="publishMenuBtn" class="primary">Publish Menu</button></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="/test/common.js"></script>
+  <script src="/test/counter.js"></script>
+</body>
+</html>

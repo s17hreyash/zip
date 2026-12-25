@@ -12,6 +12,7 @@ import type { CustomerAuthConfig } from './modules/customers/customers.service.j
 import { registerKitchenRoutes } from './modules/kitchen/kitchen.routes.js';
 import { registerMenuRoutes } from './modules/menu/menu.routes.js';
 import { registerOrderRoutes } from './modules/orders/orders.routes.js';
+import { registerTestScreenRoutes } from './modules/test-screens/test-screens.routes.js';
 import type { WhatsAppAdapter } from './modules/whatsapp/whatsapp.adapter.js';
 import { hashToken } from './shared/crypto.js';
 import { sanitizeUrlForLog } from './shared/logger.js';
@@ -22,6 +23,7 @@ export interface AppDependencies {
   logger: Logger;
   checkDatabaseReady: () => Promise<boolean>;
   prisma?: PrismaClient;
+  nodeEnv?: 'development' | 'test' | 'production';
   allowedOrigins?: string[];
   trustProxy?: boolean | string | string[];
   cookieSecure?: boolean;
@@ -270,6 +272,11 @@ export async function buildApp(deps: AppDependencies) {
         cookieSecure: deps.cookieSecure ?? false,
       });
     }
+    await registerTestScreenRoutes(app, {
+      prisma: deps.prisma,
+      nodeEnv: deps.nodeEnv ?? 'test',
+      ...(deps.whatsappAdapter ? { whatsappAdapter: deps.whatsappAdapter } : {}),
+    });
   }
 
   return app;

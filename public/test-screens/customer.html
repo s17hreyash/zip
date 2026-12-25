@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.ZIP — Customer Test Screen</title>
+  <link rel="stylesheet" href="/test/styles.css">
+</head>
+<body>
+  <nav><a href="/test">Home</a> <a href="/test/kitchen">Kitchen</a> <a href="/test/counter">Counter &amp; Bills</a></nav>
+  <h1>Customer Ordering (Plain Test Screen)</h1>
+  <div id="status" class="hidden"></div>
+
+  <section>
+    <h2>1. Select Cafe</h2>
+    <div class="row">
+      <label>Cafe slug: <input id="cafeSlug" placeholder="demo-cafe"></label>
+      <label>Table QR token (optional): <input id="tableQrToken" placeholder="paste for TABLE_QR"></label>
+      <button id="loadMenuBtn" class="primary">Load Menu</button>
+    </div>
+    <div id="cafeInfo" class="muted"></div>
+  </section>
+
+  <section>
+    <h2>2. Menu &amp; Cart (Browse without login)</h2>
+    <div id="menuList" class="muted">Load a cafe menu above.</div>
+    <h3>Cart</h3>
+    <div id="cartList" class="muted">Cart is empty.</div>
+  </section>
+
+  <section>
+    <h2>3. Verify Phone (Dev Mock OTP)</h2>
+    <p class="muted">Verification codes never work in production. In local development, click "Show Dev Code" after sending.</p>
+    <div class="row">
+      <label>Phone: <input id="phoneInput" placeholder="+919876543210"></label>
+      <button id="sendOtpBtn">Send Code</button>
+      <button id="showDevOtpBtn">Show Dev Code</button>
+    </div>
+    <div id="devOtpBox" class="warn hidden"></div>
+    <div class="row">
+      <label>Code: <input id="otpInput" placeholder="6-digit code"></label>
+      <label>Name: <input id="nameInput" placeholder="Your name"></label>
+      <button id="verifyOtpBtn" class="primary">Verify</button>
+      <button id="logoutBtn">Log out</button>
+    </div>
+    <div id="custStatus" class="muted">Not signed in.</div>
+  </section>
+
+  <section>
+    <h2>4. Place Order</h2>
+    <div class="row">
+      <label>Channel:
+        <select id="channelSelect">
+          <option value="TAKEAWAY">Takeaway</option>
+          <option value="TABLE_QR">Table QR</option>
+          <option value="PRE_ARRIVAL">Pre-arrival (5-min window)</option>
+          <option value="DELIVERY">Delivery</option>
+        </select>
+      </label>
+      <label id="arrivalWrap" class="hidden">Arrival start (local): <input id="arrivalInput" type="datetime-local"></label>
+      <label id="addrWrap" class="hidden">Delivery address: <input id="addrInput" placeholder="House, street, area"></label>
+      <label>Note: <input id="noteInput" placeholder="Less ice, etc."></label>
+    </div>
+    <button id="placeOrderBtn" class="primary">Place Order</button>
+  </section>
+
+  <section>
+    <h2>5. Track Order &amp; Actions</h2>
+    <div class="row">
+      <button id="refreshTrackBtn">Refresh Status</button>
+      <button id="arrivedBtn">I've arrived</button>
+      <button id="approachingBtn">Send "Approaching" ping</button>
+      <button id="upiBtn">Show UPI QR Link</button>
+      <button id="cancelBtn" class="danger">Cancel Order (before Preparing)</button>
+    </div>
+    <div id="trackBox" class="muted">No active order yet.</div>
+    <div id="upiBox" class="hidden"></div>
+  </section>
+
+  <script src="/test/common.js"></script>
+  <script src="/test/customer.js"></script>
+</body>
+</html>

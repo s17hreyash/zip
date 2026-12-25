@@ -2058,3 +2058,117 @@ export async function closeDayEnd(
     };
   });
 }
+
+// ---------------------------------------------------------------------------
+// 6. Staff Table Sessions List (find open & closed unpaid table bills!)
+// ---------------------------------------------------------------------------
+
+export async function listTableSessions(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  options: { unpaidOnly?: boolean } = {},
+) {
+  const unpaidStatuses: PaymentStatus[] = [
+    'UNPAID',
+    'PARTIALLY_PAID',
+    'PENDING_VERIFICATION',
+    'FAILED',
+    'REFUND_PENDING',
+  ];
+  const sessions = await prisma.tableSession.findMany({
+    where: {
+      cafeId: auth.activeCafeId,
+      ...(options.unpaidOnly ? { paymentStatus: { in: unpaidStatuses } } : {}),
+    },
+    include: {
+      table: { select: { tableLabel: true } },
+      orders: {
+        include: { items: true },
+        orderBy: { createdAt: 'asc' },
+      },
+      payments: {
+        include: { refunds: true },
+        orderBy: { createdAt: 'asc' },
+      },
+      invoices: {
+        select: {
+          id: true,
+          invoiceNumber: true,
+          totalPaise: true,
+          issuedAt: true,
+        },
+        take: 1,
+      },
+    },
+    orderBy: [{ closedAt: 'asc' }, { lastActivityAt: 'desc' }],
+    take: 100,
+  });
+
+  return sessions.map((s) => {
+    const activeOrders = s.orders.filter(
+      (o) => !(ACTIVE_ORDER_EXCLUDE as readonly string[]).includes(o.orderStatus),
+    );
+    const subtotalPaise = activeOrders.reduce(
+      (sum, o) =>
+        sum +
+        o.items.reduce(
+          (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+          0,
+        ),
+      0,
+    );
+    const effectiveDiscVal =
+      s.discountType === 'FLAT_PAISE'
+        ? Math.min(s.discountValue ?? 0, subtotalPaise)
+        : (s.discountValue ?? 0);
+    const totals = computeTableSessionTotals({
+      discountType: s.discountType,
+      discountValue: effectiveDiscVal,
+      orders: activeOrders,
+    });
+    const paidPaise = s.payments
+      .filter((p) => p.status === 'PAID')
+      .reduce((sum, p) => sum + p.amountPaise, 0);
+    const waivedPaise = s.payments
+      .filter((p) => p.status === 'WAIVED')
+      .reduce((sum, p) => sum + p.amountPaise, 0);
+    const remainingPaise = Math.max(0, totals.totalPaise - paidPaise - waivedPaise);
+    const inv = s.invoices[0] ?? null;
+
+    return {
+      id: s.id,
+      tableId: s.tableId,
+      tableLabel: s.table.tableLabel,
+      openedAt: s.openedAt.toISOString(),
+      lastActivityAt: s.lastActivityAt.toISOString(),
+      closedAt: s.closedAt?.toISOString() ?? null,
+      closedReason: s.closedReason,
+      paymentStatus: s.paymentStatus,
+      discountType: s.discountType,
+      discountValue: s.discountValue,
+      discountPaise: totals.discountPaise,
+      discountReason: s.discountReason,
+      subtotalPaise: totals.subtotalPaise,
+      taxTotalPaise: totals.taxTotalPaise,
+      totalPaise: totals.totalPaise,
+      paidPaise,
+      waivedPaise,
+      remainingPaise,
+      orderCount: activeOrders.length,
+      orders: activeOrders.map((o) => ({
+        orderId: o.id,
+        orderNumber: o.orderNumber,
+        orderStatus: o.orderStatus,
+        totalPaise: o.totalPaise,
+      })),
+      invoice: inv
+        ? {
+            id: inv.id,
+            invoiceNumber: inv.invoiceNumber,
+            totalPaise: inv.totalPaise,
+            issuedAt: inv.issuedAt.toISOString(),
+          }
+        : null,
+    };
+  });
+}

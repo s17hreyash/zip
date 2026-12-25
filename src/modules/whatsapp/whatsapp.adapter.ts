@@ -31,6 +31,7 @@ export class MockWhatsAppAdapter implements WhatsAppAdapter {
   public readonly providerName = 'mock';
   private readonly nodeEnv: 'development' | 'test' | 'production';
   private readonly onOtpDelivered?: MockWhatsAppAdapterOptions['onOtpDelivered'];
+  private readonly devOtpCache = new Map<string, { otpCode: string; expiresAtMs: number }>();
 
   constructor(options: MockWhatsAppAdapterOptions) {
     if (options.nodeEnv === 'production' || process.env.NODE_ENV === 'production') {
@@ -44,6 +45,11 @@ export class MockWhatsAppAdapter implements WhatsAppAdapter {
     if (this.nodeEnv === 'production' || process.env.NODE_ENV === 'production') {
       throw new Error('SECURITY ERROR: MockWhatsAppAdapter cannot send messages in production.');
     }
+    const key = `${input.cafeId}:${input.phoneNormalized}`;
+    this.devOtpCache.set(key, {
+      otpCode: input.otpCode,
+      expiresAtMs: Date.now() + input.ttlMin * 60_000,
+    });
     if (this.onOtpDelivered) {
       this.onOtpDelivered({
         cafeId: input.cafeId,
@@ -52,6 +58,25 @@ export class MockWhatsAppAdapter implements WhatsAppAdapter {
       });
     }
     return { providerMessageId: `mock_${randomUUID()}` };
+  }
+
+  /**
+   * Strictly development/test-only in-memory lookup so non-technical founders
+   * can read mock OTPs without printing them to logs or storing raw codes in DB.
+   * IMPOSSIBLE in production.
+   */
+  getLatestOtpForDev(cafeId: string, phoneNormalized: string): string | null {
+    if (this.nodeEnv === 'production' || process.env.NODE_ENV === 'production') {
+      throw new Error('SECURITY ERROR: Dev OTP lookup is disabled in production.');
+    }
+    const key = `${cafeId}:${phoneNormalized}`;
+    const entry = this.devOtpCache.get(key);
+    if (!entry) return null;
+    if (entry.expiresAtMs <= Date.now()) {
+      this.devOtpCache.delete(key);
+      return null;
+    }
+    return entry.otpCode;
   }
 }
 

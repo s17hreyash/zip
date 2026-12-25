@@ -24,6 +24,7 @@ async function main(): Promise<void> {
   const app = await buildApp({
     logger,
     prisma,
+    nodeEnv: env.NODE_ENV,
     allowedOrigins: env.ALLOWED_ORIGINS,
     trustProxy: env.TRUST_PROXY,
     cookieSecure: env.COOKIE_SECURE,

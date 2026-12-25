@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.ZIP — Kitchen Queue Test Screen</title>
+  <link rel="stylesheet" href="/test/styles.css">
+</head>
+<body>
+  <nav><a href="/test">Home</a> <a href="/test/customer">Customer</a> <a href="/test/counter">Counter &amp; Bills</a></nav>
+  <h1>Kitchen Queue (Plain Test Screen)</h1>
+  <div id="status" class="hidden"></div>
+
+  <section id="loginSection">
+    <h2>Staff Sign-In</h2>
+    <div class="row">
+      <label>Email: <input id="loginEmail" placeholder="owner@demo.local"></label>
+      <label>Password: <input id="loginPass" type="password"></label>
+      <button id="loginBtn" class="primary">Sign In</button>
+    </div>
+  </section>
+
+  <section id="controlsSection" class="hidden">
+    <div class="row">
+      <strong id="staffWho"></strong>
+      <label>Device: <select id="deviceSelect"></select></label>
+      <button id="heartbeatToggleBtn" class="primary">Start Heartbeat (Online)</button>
+      <button id="refreshBtn">Refresh Queue</button>
+      <button id="logoutBtn">Log out</button>
+    </div>
+    <div id="hbInfo" class="muted">Heartbeat stopped.</div>
+  </section>
+
+  <div id="queueSection" class="hidden grid">
+    <section><h2>Pending ACK (60s)</h2><div id="colAck"></div></section>
+    <section><h2>Pending Acceptance</h2><div id="colAcc"></div></section>
+    <section><h2>Not yet (Scheduled)</h2><div id="colNotYet"></div></section>
+    <section><h2>Make now (PREPARING)</h2><div id="colPreparing"></div></section>
+    <section><h2>Ready</h2><div id="colReady"></div></section>
+  </div>
+
+  <script src="/test/common.js"></script>
+  <script src="/test/kitchen.js"></script>
+</body>
+</html>

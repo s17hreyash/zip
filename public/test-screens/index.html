@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.ZIP — Plain Test Screens (M7)</title>
+  <link rel="stylesheet" href="/test/styles.css">
+</head>
+<body>
+  <h1>.ZIP — Plain Test Screens (Milestone M7)</h1>
+  <p class="muted">Minimal unstyled screens for testing local ordering, pre-arrival, kitchen queue, payments, unpaid table bills, and day-end close. Development/test only.</p>
+
+  <section>
+    <h2>Open a Screen</h2>
+    <ul>
+      <li><a href="/test/customer"><strong>Customer Screen</strong></a> — browse menu, dev OTP login, takeaway / table QR / pre-arrival / delivery, tracking, "I've arrived", UPI link, cancel</li>
+      <li><a href="/test/kitchen"><strong>Kitchen Queue</strong></a> — device heartbeat (keeps cafe ONLINE), live SSE updates, Pending ACK, Pending Acceptance, Not yet, Make now, one-tap Ready</li>
+      <li><a href="/test/counter"><strong>Counter, Payments, Unpaid Table Bills &amp; Day-End</strong></a> — walk-in orders, split Cash/UPI, discounts, waive, refunds, invoices, unpaid table bills finder, day-end close, and quick cafe setup</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>Quick Start Notes</h2>
+    <ol>
+      <li>Create your first cafe and owner password in PowerShell: <code>npm run setup:cafe -- --name "Demo Cafe" --slug demo-cafe --cafe-code D1 --owner-name "Owner" --owner-email owner@demo.local</code></li>
+      <li>Sign into <strong>Counter &amp; Bills</strong>, open <strong>Quick Setup</strong>, create a Device, Table, UPI ID, Category + Menu Item, and click <strong>Publish Menu</strong>.</li>
+      <li>Open <strong>Kitchen Queue</strong>, pick your Device, and turn on <strong>Heartbeat (keeps cafe ONLINE)</strong>.</li>
+      <li>Open <strong>Customer Screen</strong>, enter <code>demo-cafe</code>, place an order (use the dev-only "Show Dev Code" button after sending the verification code).</li>
+      <li>Accept / prepare / mark Ready on Kitchen, and collect payment + close bill on Counter.</li>
+    </ol>
+  </section>
+</body>
+</html>
