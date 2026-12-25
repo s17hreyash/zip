@@ -17,6 +17,7 @@ export type Permission =
   | 'menu.manage'
   | 'menu.availability.toggle'
   | 'menu.publish'
+  | 'customers.phone.read'
   | 'order.cancel_ready'
   | 'payment.waive'
   | 'day_end.close';
@@ -46,6 +47,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'menu.manage',
     'menu.availability.toggle',
     'menu.publish',
+    'customers.phone.read',
     'order.cancel_ready',
     'payment.waive',
     'day_end.close',
@@ -60,6 +62,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'menu.manage',
     'menu.availability.toggle',
     'menu.publish',
+    'customers.phone.read',
     'order.cancel_ready',
     'payment.waive',
     'day_end.close',

@@ -1,5 +1,9 @@
 import { buildApp } from './app.js';
-import { runOrderAckExpiry, runTableSessionAutoClose } from './modules/orders/orders.service.js';
+import {
+  runOrderAckExpiry,
+  runTableSessionAutoClose,
+  runUnacceptedOrderExpiry,
+} from './modules/orders/orders.service.js';
 import { createWhatsAppAdapter } from './modules/whatsapp/whatsapp.adapter.js';
 import { createPrismaClient } from './shared/db.js';
 import { loadDotEnvIfPresent, parseEnv } from './shared/env.js';
@@ -33,6 +37,7 @@ async function main(): Promise<void> {
       consentNoticeVersion: env.CONSENT_NOTICE_VERSION,
     },
     whatsappAdapter,
+    trackingTokenSecret: env.TRACKING_TOKEN_SECRET,
     checkDatabaseReady: async () => {
       await prisma.$queryRaw`SELECT 1`;
       return true;
@@ -46,6 +51,7 @@ async function main(): Promise<void> {
     tickerRunning = true;
     try {
       await runOrderAckExpiry(prisma);
+      await runUnacceptedOrderExpiry(prisma);
       await runTableSessionAutoClose(prisma);
     } catch (err) {
       logger.error({ err }, 'Order maintenance ticker error');

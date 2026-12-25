@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { hash, verify } from '@node-rs/argon2';
 
 // Argon2id parameters aligned with OWASP recommendations for interactive logins.
@@ -40,4 +40,15 @@ export function generateOpaqueToken(): string {
 
 export function hashToken(rawToken: string): string {
   return createHash('sha256').update(rawToken, 'utf8').digest('hex');
+}
+
+/**
+ * Deterministically derives an opaque tracking token using HMAC-SHA256 so an
+ * idempotent order retry returns the exact same working token WITHOUT storing
+ * raw tokens in PostgreSQL (only SHA-256 hash is persisted in tracking_token_hash).
+ */
+export function deriveTrackingToken(secret: string, cafeId: string, idempotencyKey: string): string {
+  return createHmac('sha256', secret)
+    .update(`zip-order-track:${cafeId}:${idempotencyKey}`, 'utf8')
+    .digest('base64url');
 }

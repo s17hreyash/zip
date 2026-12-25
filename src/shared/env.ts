@@ -27,6 +27,7 @@ const envSchema = z.object({
   OTP_DAILY_MAX_PER_CAFE: z.coerce.number().int().min(1).max(10000).default(500),
   CUSTOMER_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(168),
   CONSENT_NOTICE_VERSION: z.string().trim().min(1).max(40).default('2026-12-v1'),
+  TRACKING_TOKEN_SECRET: z.string().min(32).optional(),
 });
 
 export interface AppEnv {
@@ -46,6 +47,7 @@ export interface AppEnv {
   OTP_DAILY_MAX_PER_CAFE: number;
   CUSTOMER_SESSION_TTL_HOURS: number;
   CONSENT_NOTICE_VERSION: string;
+  TRACKING_TOKEN_SECRET: string;
 }
 
 function parseTrustProxy(raw: string): boolean | string | string[] {
@@ -79,6 +81,16 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
   if (!whatsappProvider) {
     throw new Error('Invalid environment configuration: WHATSAPP_PROVIDER is required.');
   }
+  const trackingTokenSecret =
+    data.TRACKING_TOKEN_SECRET ??
+    (data.NODE_ENV === 'production'
+      ? undefined
+      : 'zip-dev-only-tracking-token-secret-do-not-use-in-prod');
+  if (!trackingTokenSecret) {
+    throw new Error(
+      'Invalid environment configuration: TRACKING_TOKEN_SECRET (min 32 chars) is required in production.',
+    );
+  }
   const allowedOrigins = data.ALLOWED_ORIGINS.split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
@@ -104,6 +116,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     OTP_DAILY_MAX_PER_CAFE: data.OTP_DAILY_MAX_PER_CAFE,
     CUSTOMER_SESSION_TTL_HOURS: data.CUSTOMER_SESSION_TTL_HOURS,
     CONSENT_NOTICE_VERSION: data.CONSENT_NOTICE_VERSION,
+    TRACKING_TOKEN_SECRET: trackingTokenSecret,
   };
 }
 

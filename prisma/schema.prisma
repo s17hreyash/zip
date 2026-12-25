@@ -779,6 +779,7 @@ model Order {
   menuVersionId           String?             @map("menu_version_id") @db.Uuid
   clientMenuVersionNumber Int?                @map("client_menu_version_number")
   idempotencyKey          String              @map("idempotency_key") @db.Uuid
+  idempotencyRequestHash  String?             @map("idempotency_request_hash")
   trackingTokenHash       String?             @unique @map("tracking_token_hash")
   receiptQrTokenHash      String?             @unique @map("receipt_qr_token_hash")
   subtotalPaise           Int                 @map("subtotal_paise")

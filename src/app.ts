@@ -26,6 +26,7 @@ export interface AppDependencies {
   authConfig?: AuthConfig;
   customerAuthConfig?: CustomerAuthConfig;
   whatsappAdapter?: WhatsAppAdapter;
+  trackingTokenSecret?: string;
   enableGlobalRateLimit?: boolean;
 }
 
@@ -244,6 +245,8 @@ export async function buildApp(deps: AppDependencies) {
     await registerOrderRoutes(app, {
       prisma: deps.prisma,
       cookieSecure: deps.cookieSecure ?? false,
+      trackingTokenSecret:
+        deps.trackingTokenSecret ?? 'zip-dev-only-tracking-token-secret-do-not-use-in-prod',
     });
     if (deps.whatsappAdapter) {
       await registerCustomerRoutes(app, {

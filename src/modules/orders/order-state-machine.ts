@@ -24,7 +24,7 @@ export const ALLOWED_ORDER_TRANSITIONS: Readonly<Record<OrderStatus, ReadonlySet
     'EXPIRED',
     'CANCELLED',
   ]),
-  PENDING_ACCEPTANCE: new Set<OrderStatus>(['NOT_YET', 'PREPARING', 'REJECTED', 'CANCELLED']),
+  PENDING_ACCEPTANCE: new Set<OrderStatus>(['NOT_YET', 'PREPARING', 'REJECTED', 'EXPIRED', 'CANCELLED']),
   NOT_YET: new Set<OrderStatus>(['PREPARING', 'CANCELLED']),
   PREPARING: new Set<OrderStatus>(['READY', 'CANCELLED']),
   READY: new Set<OrderStatus>(['OUT_FOR_DELIVERY', 'COMPLETED', 'CANCELLED']),

@@ -5,7 +5,7 @@ import type { Logger } from 'pino';
 import { z } from 'zod';
 import { AppError } from '../../shared/types.js';
 import { buildRequireStaffAuth } from '../auth/middleware.js';
-import { requirePermission } from '../auth/rbac.js';
+import { hasEffectivePermission, requirePermission } from '../auth/rbac.js';
 import { getCustomerCookieName } from '../customers/customers.routes.js';
 import { authenticateCustomerToken } from '../customers/customers.service.js';
 import {
@@ -38,6 +38,7 @@ const placePublicOrderSchema = z
   .object({
     channel: z.enum(['TAKEAWAY', 'TABLE_QR', 'PRE_ARRIVAL', 'DELIVERY']),
     items: z.array(orderItemInputSchema).min(1).max(50),
+    menuVersionId: z.string().uuid().optional(),
     tableQrToken: z.string().min(10).max(200).optional(),
     arrivalWindowStart: z.string().datetime().optional(),
     deliveryAddress: z.string().trim().min(5).max(500).optional(),
@@ -112,7 +113,7 @@ function requireIdempotencyKey(req: FastifyRequest): string {
 
 export async function registerOrderRoutes(
   app: FastifyInstance<Server, IncomingMessage, ServerResponse, Logger>,
-  deps: { prisma: PrismaClient; cookieSecure: boolean },
+  deps: { prisma: PrismaClient; cookieSecure: boolean; trackingTokenSecret: string },
 ) {
   const requireStaffAuth = buildRequireStaffAuth(deps.prisma, deps.cookieSecure);
   const customerCookieName = getCustomerCookieName(deps.cookieSecure);
@@ -129,7 +130,10 @@ export async function registerOrderRoutes(
     req.customerAuth = auth;
   }
 
-  // Public self-service checkout (TAKEAWAY, TABLE_QR, PRE_ARRIVAL, DELIVERY)
+  function canReadPhone(req: FastifyRequest): boolean {
+    return Boolean(req.staffAuth && hasEffectivePermission(req.staffAuth, 'customers.phone.read'));
+  }
+
   app.post(
     '/api/v1/public/:cafeSlug/orders',
     { preHandler: [requireCustomerAuth] },
@@ -144,8 +148,10 @@ export async function registerOrderRoutes(
       const result = await placePublicOrder(deps.prisma, req.customerAuth!, {
         cafeSlug: params.data.cafeSlug,
         idempotencyKey,
+        trackingTokenSecret: deps.trackingTokenSecret,
         channel: body.data.channel,
         items: body.data.items,
+        menuVersionId: body.data.menuVersionId,
         tableQrToken: body.data.tableQrToken,
         arrivalWindowStart: body.data.arrivalWindowStart,
         deliveryAddress: body.data.deliveryAddress,
@@ -160,7 +166,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Customer own orders only (BR-10)
   app.get(
     '/api/v1/customer/orders',
     { preHandler: [requireCustomerAuth] },
@@ -173,7 +178,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Order tracking by opaque token (no PII exposed; verifies ownership if customer cookie present)
   app.get('/api/v1/public/orders/:trackingToken', async (req, reply) => {
     const params = z.object({ trackingToken: z.string().min(10).max(200) }).safeParse(req.params);
     if (!params.success) {
@@ -194,7 +198,6 @@ export async function registerOrderRoutes(
     });
   });
 
-  // Customer cancel (BR-07: only before PREPARING, own order only)
   app.post(
     '/api/v1/public/orders/:trackingToken/cancel',
     { preHandler: [requireCustomerAuth] },
@@ -217,7 +220,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Staff counter walk-in order (works even while cafe onlineStatus is OFFLINE!)
   app.post(
     '/api/v1/staff/orders',
     { preHandler: [requireStaffAuth] },
@@ -227,7 +229,7 @@ export async function registerOrderRoutes(
       if (!body.success) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Invalid counter order payload.');
       }
-      const result = await createCounterOrder(deps.prisma, req.staffAuth!, {
+      const result = await createCounterOrder(deps.prisma, req.staffAuth!, canReadPhone(req), {
         idempotencyKey,
         items: body.data.items,
         deviceId: body.data.deviceId,
@@ -264,7 +266,12 @@ export async function registerOrderRoutes(
     if (!query.success) {
       throw new AppError(400, 'VALIDATION_ERROR', 'Invalid order filter.');
     }
-    const orders = await listStaffOrders(deps.prisma, req.staffAuth!, query.data.status);
+    const orders = await listStaffOrders(
+      deps.prisma,
+      req.staffAuth!,
+      canReadPhone(req),
+      query.data.status,
+    );
     return reply.code(200).send({
       data: { orders },
       meta: { requestId: req.id },
@@ -276,14 +283,18 @@ export async function registerOrderRoutes(
     if (!params.success) {
       throw new AppError(400, 'VALIDATION_ERROR', 'Invalid order id.');
     }
-    const order = await getStaffOrderById(deps.prisma, req.staffAuth!, params.data.id);
+    const order = await getStaffOrderById(
+      deps.prisma,
+      req.staffAuth!,
+      canReadPhone(req),
+      params.data.id,
+    );
     return reply.code(200).send({
       data: order,
       meta: { requestId: req.id },
     });
   });
 
-  // 60s cafe device ACK
   app.post(
     '/api/v1/staff/orders/:id/ack',
     { preHandler: [requireStaffAuth] },
@@ -296,6 +307,7 @@ export async function registerOrderRoutes(
       const order = await ackOrder(
         deps.prisma,
         req.staffAuth!,
+        canReadPhone(req),
         params.data.id,
         body.data?.deviceId,
       );
@@ -306,7 +318,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Staff accept / reject PENDING_ACCEPTANCE
   app.post(
     '/api/v1/staff/orders/:id/accept',
     { preHandler: [requireStaffAuth] },
@@ -315,7 +326,12 @@ export async function registerOrderRoutes(
       if (!params.success) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Invalid order id.');
       }
-      const order = await acceptOrder(deps.prisma, req.staffAuth!, params.data.id);
+      const order = await acceptOrder(
+        deps.prisma,
+        req.staffAuth!,
+        canReadPhone(req),
+        params.data.id,
+      );
       return reply.code(200).send({
         data: order,
         meta: { requestId: req.id },
@@ -335,6 +351,7 @@ export async function registerOrderRoutes(
       const order = await rejectOrder(
         deps.prisma,
         req.staffAuth!,
+        canReadPhone(req),
         params.data.id,
         body.data.reason,
         body.data.note,
@@ -346,7 +363,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Kitchen routine tap: PREPARING -> READY
   app.post(
     '/api/v1/staff/orders/:id/ready',
     { preHandler: [requireStaffAuth] },
@@ -358,6 +374,7 @@ export async function registerOrderRoutes(
       const order = await transitionOrderByStaff(
         deps.prisma,
         req.staffAuth!,
+        canReadPhone(req),
         params.data.id,
         'READY',
       );
@@ -368,7 +385,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Delivery: READY -> OUT_FOR_DELIVERY
   app.post(
     '/api/v1/staff/orders/:id/out-for-delivery',
     { preHandler: [requireStaffAuth] },
@@ -380,6 +396,7 @@ export async function registerOrderRoutes(
       const order = await transitionOrderByStaff(
         deps.prisma,
         req.staffAuth!,
+        canReadPhone(req),
         params.data.id,
         'OUT_FOR_DELIVERY',
       );
@@ -390,7 +407,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Complete order
   app.post(
     '/api/v1/staff/orders/:id/complete',
     { preHandler: [requireStaffAuth] },
@@ -402,6 +418,7 @@ export async function registerOrderRoutes(
       const order = await transitionOrderByStaff(
         deps.prisma,
         req.staffAuth!,
+        canReadPhone(req),
         params.data.id,
         'COMPLETED',
       );
@@ -412,7 +429,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Cancel by Manager/Owner only (required for PREPARING/READY/OUT_FOR_DELIVERY per D-10!)
   app.post(
     '/api/v1/staff/orders/:id/cancel',
     { preHandler: [requireStaffAuth, requirePermission('order.cancel_ready')] },
@@ -425,6 +441,7 @@ export async function registerOrderRoutes(
       const order = await cancelOrderByStaff(
         deps.prisma,
         req.staffAuth!,
+        canReadPhone(req),
         params.data.id,
         body.data.reason,
         body.data.note,
@@ -436,7 +453,6 @@ export async function registerOrderRoutes(
     },
   );
 
-  // Manual table session close
   app.post(
     '/api/v1/staff/tables/:tableId/close-session',
     { preHandler: [requireStaffAuth] },

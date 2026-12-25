@@ -5,7 +5,11 @@ import type {
   Prisma,
   PrismaClient,
 } from '@prisma/client';
-import { generateOpaqueToken, hashToken } from '../../shared/crypto.js';
+import {
+  deriveTrackingToken,
+  generateOpaqueToken,
+  hashToken,
+} from '../../shared/crypto.js';
 import { normalizePhone } from '../../shared/phone.js';
 import { AppError, type CustomerAuthContext, type StaffAuthContext } from '../../shared/types.js';
 import { writeAuditLog } from '../audit/audit.service.js';
@@ -23,12 +27,50 @@ import {
 
 type TxClient = Prisma.TransactionClient;
 
+const STAFF_ORDER_INCLUDE = {
+  items: { include: { modifiers: true } },
+  preArrivalDetail: true,
+  table: { select: { tableLabel: true } },
+  customer: { select: { displayName: true, phoneNormalized: true } },
+} as const;
+
+const PUBLIC_ORDER_INCLUDE = {
+  items: { include: { modifiers: true } },
+  preArrivalDetail: true,
+} as const;
+
+interface PublishedSnapshotJson {
+  categories?: Array<{ id: string; name: string; sortOrder: number }>;
+  items?: Array<{
+    id: string;
+    categoryId: string;
+    name: string;
+    basePricePaise: number;
+    gstRateBps: number | null;
+    hsnSacCode: string | null;
+    prepTimeMin: number;
+    isAvailable: boolean;
+    modifierGroupIds?: string[];
+  }>;
+  modifierGroups?: Array<{
+    id: string;
+    name: string;
+    minSelect: number;
+    maxSelect: number;
+    options?: Array<{
+      id: string;
+      name: string;
+      priceDeltaPaise: number;
+      isAvailable: boolean;
+    }>;
+  }>;
+}
+
 function isUniqueConstraintError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002');
 }
 
 function getLocalBusinessDate(timezone: string, now: Date): Date {
-  // Returns YYYY-MM-DD in the cafe's local timezone as a UTC midnight Date for PostgreSQL @db.Date.
   const dateStr = new Intl.DateTimeFormat('en-CA', {
     timeZone: timezone,
     year: 'numeric',
@@ -36,6 +78,75 @@ function getLocalBusinessDate(timezone: string, now: Date): Date {
     day: '2-digit',
   }).format(now);
   return new Date(`${dateStr}T00:00:00.000Z`);
+}
+
+function getLocalDayAndMinutes(timezone: string, dt: Date): { dayOfWeek: number; minutes: number } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(dt);
+  const weekdayMap: Record<string, number> = {
+    Sun: 0,
+    Mon: 1,
+    Tue: 2,
+    Wed: 3,
+    Thu: 4,
+    Fri: 5,
+    Sat: 6,
+  };
+  const wk = parts.find((p) => p.type === 'weekday')?.value ?? 'Sun';
+  let hour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0');
+  if (hour === 24) hour = 0;
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0');
+  return {
+    dayOfWeek: weekdayMap[wk] ?? 0,
+    minutes: hour * 60 + minute,
+  };
+}
+
+function timeDateToMinutes(timeDate: Date | null): number | null {
+  if (!timeDate) return null;
+  return timeDate.getUTCHours() * 60 + timeDate.getUTCMinutes();
+}
+
+function computeCanonicalOrderRequestHash(input: {
+  customerId: string;
+  channel: string;
+  tableQrToken?: string | undefined;
+  arrivalWindowStart?: string | undefined;
+  deliveryAddress?: string | undefined;
+  deliveryLandmark?: string | undefined;
+  customerNote?: string | undefined;
+  items: OrderItemRequestInput[];
+}): string {
+  const canonicalItems = [...input.items]
+    .map((it) => ({
+      menuItemId: it.menuItemId,
+      quantity: it.quantity,
+      modifierOptionIds: [...new Set(it.modifierOptionIds)].sort(),
+      itemNote: it.itemNote?.trim() || '',
+    }))
+    .sort((a, b) =>
+      `${a.menuItemId}:${a.modifierOptionIds.join(',')}:${a.itemNote}`.localeCompare(
+        `${b.menuItemId}:${b.modifierOptionIds.join(',')}:${b.itemNote}`,
+      ),
+    );
+
+  const canonical = JSON.stringify({
+    customerId: input.customerId,
+    channel: input.channel,
+    tableQrTokenHash: input.tableQrToken ? hashToken(input.tableQrToken) : '',
+    arrivalWindowStart: input.arrivalWindowStart ?? '',
+    deliveryAddress: input.deliveryAddress?.trim() ?? '',
+    deliveryLandmark: input.deliveryLandmark?.trim() ?? '',
+    customerNote: input.customerNote?.trim() ?? '',
+    items: canonicalItems,
+  });
+
+  return hashToken(canonical);
 }
 
 async function ensureCafeSettings(tx: TxClient, cafeId: string) {
@@ -53,7 +164,6 @@ async function ensureVirtualOnlineDevice(tx: TxClient, cafeId: string) {
   });
   if (existing) return existing;
 
-  // Serialize virtual device creation per cafe.
   await tx.$queryRaw`SELECT id FROM cafes WHERE id = ${cafeId}::uuid FOR UPDATE`;
   const retry = await tx.device.findFirst({
     where: { cafeId, isVirtualOnline: true },
@@ -61,7 +171,6 @@ async function ensureVirtualOnlineDevice(tx: TxClient, cafeId: string) {
   });
   if (retry) return retry;
 
-  // Pick WB if free; otherwise pick a safe 2-char code.
   const wbTaken = await tx.device.findUnique({
     where: { cafeId_deviceCode: { cafeId, deviceCode: 'WB' } },
     select: { id: true },
@@ -101,57 +210,95 @@ async function generateNextOrderNumber(
   return `${prefix}${String(count + 1).padStart(3, '0')}`;
 }
 
-async function loadPricableMenuMap(
+/**
+ * Builds a pricable menu map strictly from an immutable published MenuVersion snapshot,
+ * overlaying LIVE availability/archive flags so 86'd items and options block immediately
+ * without requiring a republish. Unpublished draft items are NEVER present in the map.
+ */
+async function buildMenuMapFromSnapshot(
   tx: TxClient,
   cafeId: string,
-  menuItemIds: string[],
+  snapshotRaw: Prisma.JsonValue,
 ): Promise<Map<string, PricableMenuItem>> {
-  const uniqueIds = [...new Set(menuItemIds)];
-  const rows = await tx.menuItem.findMany({
-    where: { cafeId, id: { in: uniqueIds } },
-    include: {
-      modifierGroups: {
-        include: {
-          modifierGroup: {
-            include: {
-              options: true,
-            },
-          },
-        },
-        orderBy: { sortOrder: 'asc' },
-      },
-    },
-  });
+  const snapshot = (snapshotRaw ?? {}) as PublishedSnapshotJson;
+  const snapItems = snapshot.items ?? [];
+  const snapGroups = snapshot.modifierGroups ?? [];
+  const groupMap = new Map(snapGroups.map((g) => [g.id, g]));
+
+  const itemIds = snapItems.map((i) => i.id);
+  const optionIds = snapGroups.flatMap((g) => (g.options ?? []).map((o) => o.id));
+  const groupIds = snapGroups.map((g) => g.id);
+
+  const [liveItems, liveOptions, liveGroups] = await Promise.all([
+    itemIds.length > 0
+      ? tx.menuItem.findMany({
+          where: { cafeId, id: { in: itemIds } },
+          select: { id: true, isAvailable: true, isArchived: true },
+        })
+      : Promise.resolve([]),
+    optionIds.length > 0
+      ? tx.modifierOption.findMany({
+          where: { cafeId, id: { in: optionIds } },
+          select: { id: true, isAvailable: true, isArchived: true },
+        })
+      : Promise.resolve([]),
+    groupIds.length > 0
+      ? tx.modifierGroup.findMany({
+          where: { cafeId, id: { in: groupIds } },
+          select: { id: true, isArchived: true },
+        })
+      : Promise.resolve([]),
+  ]);
+
+  const liveItemMap = new Map(liveItems.map((i) => [i.id, i]));
+  const liveOptMap = new Map(liveOptions.map((o) => [o.id, o]));
+  const liveGrpMap = new Map(liveGroups.map((g) => [g.id, g]));
 
   const map = new Map<string, PricableMenuItem>();
-  for (const row of rows) {
-    const attachedGroups = row.modifierGroups.map((mg) => ({
-      id: mg.modifierGroup.id,
-      name: mg.modifierGroup.name,
-      minSelect: mg.modifierGroup.minSelect,
-      maxSelect: mg.modifierGroup.maxSelect,
-      isArchived: mg.modifierGroup.isArchived,
-    }));
-    const availableOptions = row.modifierGroups.flatMap((mg) =>
-      mg.modifierGroup.options.map((opt) => ({
-        id: opt.id,
-        groupId: mg.modifierGroup.id,
-        groupName: mg.modifierGroup.name,
-        name: opt.name,
-        priceDeltaPaise: opt.priceDeltaPaise,
-        isAvailable: opt.isAvailable,
-        isArchived: opt.isArchived || mg.modifierGroup.isArchived,
-      })),
-    );
-    map.set(row.id, {
-      id: row.id,
-      name: row.name,
-      basePricePaise: row.basePricePaise,
-      gstRateBps: row.gstRateBps,
-      hsnSacCode: row.hsnSacCode,
-      prepTimeMin: row.prepTimeMin,
-      isAvailable: row.isAvailable,
-      isArchived: row.isArchived,
+  for (const si of snapItems) {
+    const liveItem = liveItemMap.get(si.id);
+    const isArchived = liveItem ? liveItem.isArchived : true;
+    const isAvailable = liveItem ? liveItem.isAvailable && !isArchived : false;
+
+    const attachedGroups = [];
+    const availableOptions = [];
+    for (const gid of si.modifierGroupIds ?? []) {
+      const sg = groupMap.get(gid);
+      if (!sg) continue;
+      const liveGrp = liveGrpMap.get(gid);
+      const grpArchived = liveGrp ? liveGrp.isArchived : false;
+      attachedGroups.push({
+        id: sg.id,
+        name: sg.name,
+        minSelect: sg.minSelect,
+        maxSelect: sg.maxSelect,
+        isArchived: grpArchived,
+      });
+      for (const so of sg.options ?? []) {
+        const liveOpt = liveOptMap.get(so.id);
+        const optArchived = grpArchived || (liveOpt ? liveOpt.isArchived : true);
+        const optAvailable = liveOpt ? liveOpt.isAvailable && !optArchived : false;
+        availableOptions.push({
+          id: so.id,
+          groupId: sg.id,
+          groupName: sg.name,
+          name: so.name,
+          priceDeltaPaise: so.priceDeltaPaise,
+          isAvailable: optAvailable,
+          isArchived: optArchived,
+        });
+      }
+    }
+
+    map.set(si.id, {
+      id: si.id,
+      name: si.name,
+      basePricePaise: si.basePricePaise,
+      gstRateBps: si.gstRateBps,
+      hsnSacCode: si.hsnSacCode,
+      prepTimeMin: si.prepTimeMin,
+      isAvailable,
+      isArchived,
       attachedGroups,
       availableOptions,
     });
@@ -200,7 +347,14 @@ async function insertOrderItems(
   }
 }
 
+/**
+ * Serializes opening/reusing a TableSession by locking the CafeTable row FOR UPDATE
+ * BEFORE querying for an active session. Prevents P2002 unique violations inside an
+ * active PostgreSQL transaction (which would otherwise abort the entire transaction!).
+ */
 async function getOrOpenTableSession(tx: TxClient, cafeId: string, tableId: string, now: Date) {
+  await tx.$queryRaw`SELECT id FROM cafe_tables WHERE id = ${tableId}::uuid AND cafe_id = ${cafeId}::uuid FOR UPDATE`;
+
   const existing = await tx.tableSession.findFirst({
     where: { cafeId, tableId, closedAt: null },
   });
@@ -210,76 +364,92 @@ async function getOrOpenTableSession(tx: TxClient, cafeId: string, tableId: stri
       data: { lastActivityAt: now },
     });
   }
-  try {
-    return await tx.tableSession.create({
-      data: {
-        cafeId,
-        tableId,
-        openedAt: now,
-        lastActivityAt: now,
-      },
-    });
-  } catch (err) {
-    if (isUniqueConstraintError(err)) {
-      const retry = await tx.tableSession.findFirst({
-        where: { cafeId, tableId, closedAt: null },
-      });
-      if (retry) {
-        return tx.tableSession.update({
-          where: { id: retry.id },
-          data: { lastActivityAt: now },
-        });
-      }
-    }
-    throw err;
-  }
+  return tx.tableSession.create({
+    data: {
+      cafeId,
+      tableId,
+      openedAt: now,
+      lastActivityAt: now,
+    },
+  });
 }
 
+async function validateArrivalWindow(
+  tx: TxClient,
+  cafeId: string,
+  timezone: string,
+  rawArrivalStart: string,
+  now: Date,
+): Promise<{ arrivalWindowStart: Date; arrivalWindowEnd: Date }> {
+  const arrivalWindowStart = new Date(rawArrivalStart);
+  if (Number.isNaN(arrivalWindowStart.getTime())) {
+    throw new AppError(400, 'INVALID_ARRIVAL_WINDOW', 'Invalid arrivalWindowStart timestamp.');
+  }
+  if (arrivalWindowStart.getTime() <= now.getTime()) {
+    throw new AppError(400, 'INVALID_ARRIVAL_WINDOW', 'Arrival time cannot be in the past.');
+  }
+  if (arrivalWindowStart.getTime() > now.getTime() + 24 * 60 * 60 * 1000) {
+    throw new AppError(
+      400,
+      'INVALID_ARRIVAL_WINDOW',
+      'Arrival time cannot be more than 24 hours ahead.',
+    );
+  }
+  const arrivalWindowEnd = new Date(arrivalWindowStart.getTime() + 5 * 60 * 1000);
+
+  const hoursRows = await tx.cafeOperatingHours.findMany({
+    where: { cafeId },
+  });
+  if (hoursRows.length > 0) {
+    const startLocal = getLocalDayAndMinutes(timezone, arrivalWindowStart);
+    const endLocal = getLocalDayAndMinutes(timezone, arrivalWindowEnd);
+    const dayRow = hoursRows.find((r) => r.dayOfWeek === startLocal.dayOfWeek);
+
+    if (!dayRow || dayRow.isClosed) {
+      throw new AppError(
+        400,
+        'OUTSIDE_OPERATING_HOURS',
+        'Cafe is closed during the selected arrival window.',
+      );
+    }
+    const openMin = timeDateToMinutes(dayRow.openTimeLocal);
+    const closeMin = timeDateToMinutes(dayRow.closeTimeLocal);
+    if (openMin === null || closeMin === null) {
+      throw new AppError(
+        400,
+        'OUTSIDE_OPERATING_HOURS',
+        'Cafe operating hours are not configured for the selected day.',
+      );
+    }
+
+    const fitsSameDay = closeMin > openMin && startLocal.minutes >= openMin && endLocal.minutes <= closeMin && startLocal.dayOfWeek === endLocal.dayOfWeek;
+    const fitsOvernight =
+      closeMin <= openMin &&
+      ((startLocal.minutes >= openMin &&
+        (endLocal.minutes >= openMin || endLocal.minutes <= closeMin)) ||
+        (startLocal.minutes < closeMin && endLocal.minutes <= closeMin));
+
+    if (!fitsSameDay && !fitsOvernight) {
+      throw new AppError(
+        400,
+        'OUTSIDE_OPERATING_HOURS',
+        'Selected arrival window is outside the cafe opening hours.',
+      );
+    }
+  }
+
+  return { arrivalWindowStart, arrivalWindowEnd };
+}
+
+type PublicOrderRow = Prisma.OrderGetPayload<{ include: typeof PUBLIC_ORDER_INCLUDE }>;
+type StaffOrderRow = Prisma.OrderGetPayload<{ include: typeof STAFF_ORDER_INCLUDE }>;
+
+/**
+ * Public / customer-facing serializer: STRICTLY omits customer phone,
+ * deliveryAddress, and deliveryLandmark.
+ */
 function serializePublicOrder(
-  order: {
-    id: string;
-    orderNumber: string;
-    channel: OrderChannel;
-    orderStatus: OrderStatus;
-    paymentStatus: string;
-    subtotalPaise: number;
-    taxTotalPaise: number;
-    deliveryFeePaise: number;
-    totalPaise: number;
-    taxPricingModeSnapshot: string;
-    isSuspiciousFlagged: boolean;
-    isFirstTimeOrder: boolean;
-    confirmedAt: Date | null;
-    ackDeadlineAt: Date | null;
-    promisedReadyAt: Date | null;
-    preparingStartedAt: Date | null;
-    readyAt: Date | null;
-    completedAt: Date | null;
-    cancelRejectReason: string | null;
-    createdAt: Date;
-    items?: Array<{
-      id: string;
-      itemNameSnapshot: string;
-      unitPricePaiseSnapshot: number;
-      quantity: number;
-      modifiersTotalPaise: number;
-      taxRateBpsSnapshot: number;
-      cgstPaiseSnapshot: number;
-      sgstPaiseSnapshot: number;
-      lineTotalPaise: number;
-      itemNote: string | null;
-      modifiers?: Array<{
-        groupNameSnapshot: string;
-        optionNameSnapshot: string;
-        priceDeltaPaiseSnapshot: number;
-      }>;
-    }>;
-    preArrivalDetail?: {
-      arrivalWindowStart: Date;
-      arrivalWindowEnd: Date;
-      scheduledPrepAt: Date;
-    } | null;
-  },
+  order: PublicOrderRow,
   extra?: { trackingToken?: string; replayed?: boolean },
 ) {
   return {
@@ -303,33 +473,31 @@ function serializePublicOrder(
     completedAt: order.completedAt?.toISOString() ?? null,
     cancelRejectReason: order.cancelRejectReason,
     createdAt: order.createdAt.toISOString(),
-    ...(order.items
-      ? {
-          items: order.items.map((it) => ({
-            id: it.id,
-            name: it.itemNameSnapshot,
-            unitPricePaise: it.unitPricePaiseSnapshot,
-            quantity: it.quantity,
-            modifiersTotalPaise: it.modifiersTotalPaise,
-            taxRateBps: it.taxRateBpsSnapshot,
-            cgstPaise: it.cgstPaiseSnapshot,
-            sgstPaise: it.sgstPaiseSnapshot,
-            lineTotalPaise: it.lineTotalPaise,
-            itemNote: it.itemNote,
-            modifiers: (it.modifiers ?? []).map((m) => ({
-              groupName: m.groupNameSnapshot,
-              optionName: m.optionNameSnapshot,
-              priceDeltaPaise: m.priceDeltaPaiseSnapshot,
-            })),
-          })),
-        }
-      : {}),
+    items: order.items.map((it) => ({
+      id: it.id,
+      name: it.itemNameSnapshot,
+      unitPricePaise: it.unitPricePaiseSnapshot,
+      quantity: it.quantity,
+      modifiersTotalPaise: it.modifiersTotalPaise,
+      taxRateBps: it.taxRateBpsSnapshot,
+      cgstPaise: it.cgstPaiseSnapshot,
+      sgstPaise: it.sgstPaiseSnapshot,
+      lineTotalPaise: it.lineTotalPaise,
+      itemNote: it.itemNote,
+      modifiers: it.modifiers.map((m) => ({
+        groupName: m.groupNameSnapshot,
+        optionName: m.optionNameSnapshot,
+        priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+      })),
+    })),
     ...(order.preArrivalDetail
       ? {
           preArrival: {
             arrivalWindowStart: order.preArrivalDetail.arrivalWindowStart.toISOString(),
             arrivalWindowEnd: order.preArrivalDetail.arrivalWindowEnd.toISOString(),
             scheduledPrepAt: order.preArrivalDetail.scheduledPrepAt.toISOString(),
+            isApproaching: order.preArrivalDetail.isApproaching,
+            customerArrivedAt: order.preArrivalDetail.customerArrivedAt?.toISOString() ?? null,
           },
         }
       : {}),
@@ -338,11 +506,43 @@ function serializePublicOrder(
   };
 }
 
+/**
+ * Staff-facing operational serializer: includes tableLabel, deliveryAddress,
+ * deliveryLandmark, customerName, customerNote, and customerPhone (ONLY when
+ * caller holds `customers.phone.read`, per BR-11!).
+ */
+function serializeStaffOrder(order: StaffOrderRow, includeCustomerPhone: boolean) {
+  return {
+    ...serializePublicOrder(order),
+    tableLabel: order.table?.tableLabel ?? null,
+    deliveryAddress: order.deliveryAddress,
+    deliveryLandmark: order.deliveryLandmark,
+    customerName: order.customer?.displayName ?? null,
+    customerPhone: includeCustomerPhone ? (order.customer?.phoneNormalized ?? null) : null,
+    customerNote: order.customerNote,
+    ...(order.preArrivalDetail
+      ? {
+          preArrival: {
+            arrivalWindowStart: order.preArrivalDetail.arrivalWindowStart.toISOString(),
+            arrivalWindowEnd: order.preArrivalDetail.arrivalWindowEnd.toISOString(),
+            scheduledPrepAt: order.preArrivalDetail.scheduledPrepAt.toISOString(),
+            isApproaching: order.preArrivalDetail.isApproaching,
+            approxDistanceMeters: order.preArrivalDetail.approxDistanceMeters,
+            lastLocationPingAt: order.preArrivalDetail.lastLocationPingAt?.toISOString() ?? null,
+            customerArrivedAt: order.preArrivalDetail.customerArrivedAt?.toISOString() ?? null,
+          },
+        }
+      : {}),
+  };
+}
+
 export interface PlacePublicOrderInput {
   cafeSlug: string;
   idempotencyKey: string;
+  trackingTokenSecret: string;
   channel: 'TAKEAWAY' | 'TABLE_QR' | 'PRE_ARRIVAL' | 'DELIVERY';
   items: OrderItemRequestInput[];
+  menuVersionId?: string | undefined;
   tableQrToken?: string | undefined;
   arrivalWindowStart?: string | undefined;
   deliveryAddress?: string | undefined;
@@ -369,24 +569,56 @@ export async function placePublicOrder(
     throw new AppError(404, 'NOT_FOUND', 'Cafe not found.');
   }
 
-  // Strict per-cafe session isolation: a customer session is valid ONLY for its own cafe!
   if (customerAuth.cafeId !== cafe.id) {
     throw new AppError(403, 'CAFE_ACCESS_DENIED', 'Your session is not valid for this cafe.');
   }
 
-  // Check idempotency BEFORE offline check so a retry of an already-placed order always replays cleanly.
+  const requestHash = computeCanonicalOrderRequestHash({
+    customerId: customerAuth.customerId,
+    channel: input.channel,
+    tableQrToken: input.tableQrToken,
+    arrivalWindowStart: input.arrivalWindowStart,
+    deliveryAddress: input.deliveryAddress,
+    deliveryLandmark: input.deliveryLandmark,
+    customerNote: input.customerNote,
+    items: input.items,
+  });
+  const derivedTrackingToken = deriveTrackingToken(
+    input.trackingTokenSecret,
+    cafe.id,
+    input.idempotencyKey,
+  );
+  const derivedTrackingTokenHash = hashToken(derivedTrackingToken);
+
+  const handleReplay = (existing: PublicOrderRow) => {
+    if (
+      existing.customerId !== customerAuth.customerId ||
+      (existing.idempotencyRequestHash !== null && existing.idempotencyRequestHash !== requestHash)
+    ) {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'This Idempotency-Key was already used for a different order.',
+      );
+    }
+    const tokenMatches = existing.trackingTokenHash === derivedTrackingTokenHash;
+    return {
+      statusCode: 200 as const,
+      data: serializePublicOrder(existing, {
+        replayed: true,
+        ...(tokenMatches ? { trackingToken: derivedTrackingToken } : {}),
+      }),
+    };
+  };
+
   const existingReplay = await prisma.order.findUnique({
     where: { cafeId_idempotencyKey: { cafeId: cafe.id, idempotencyKey: input.idempotencyKey } },
-    include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+    include: PUBLIC_ORDER_INCLUDE,
   });
   if (existingReplay) {
-    if (existingReplay.customerId !== customerAuth.customerId) {
-      throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key already used.');
-    }
-    return { statusCode: 200 as const, data: serializePublicOrder(existingReplay, { replayed: true }) };
+    return handleReplay(existingReplay);
   }
 
-  // BR-19: Public ordering pauses while the cafe is offline.
   if (cafe.onlineStatus === 'OFFLINE' || cafe.manualOfflineOverride) {
     throw new AppError(
       422,
@@ -419,7 +651,6 @@ export async function placePublicOrder(
         );
       }
 
-      // BR-06: Block new advance orders if customer has any COMPLETED order with owed balance.
       const blockingUnpaid = await tx.order.findFirst({
         where: {
           cafeId: cafe.id,
@@ -438,10 +669,9 @@ export async function placePublicOrder(
         );
       }
 
-      // Table QR validation
+      const now = new Date();
       let tableId: string | null = null;
       let tableSessionId: string | null = null;
-      const now = new Date();
       if (input.channel === 'TABLE_QR') {
         if (!input.tableQrToken) {
           throw new AppError(400, 'VALIDATION_ERROR', 'tableQrToken is required for TABLE_QR orders.');
@@ -462,28 +692,67 @@ export async function placePublicOrder(
         tableSessionId = session.id;
       }
 
-      // Authoritative published menu version (if published)
+      // Authoritative published menu version (never trust live draft edits!)
       const latestMenu = await tx.menuVersion.findFirst({
         where: { cafeId: cafe.id, isPublished: true },
         orderBy: { versionNumber: 'desc' },
-        select: { id: true },
       });
+      if (!latestMenu) {
+        throw new AppError(422, 'MENU_NOT_PUBLISHED', 'This cafe has not published its menu yet.');
+      }
 
-      const menuMap = await loadPricableMenuMap(
-        tx,
-        cafe.id,
-        input.items.map((i) => i.menuItemId),
-      );
+      const latestMenuMap = await buildMenuMapFromSnapshot(tx, cafe.id, latestMenu.snapshotJson);
       const pricing = computeOrderPricing({
         requests: input.items,
-        menuMap,
+        menuMap: latestMenuMap,
         taxEnabled: settings.taxEnabled,
         taxPricingMode: settings.taxPricingMode,
         defaultGstBps: settings.defaultGstBps,
         deliveryFeePaise: input.channel === 'DELIVERY' ? settings.deliveryFeePaise : 0,
       });
 
-      // Pre-arrival 5-minute window calculation
+      // If client supplied an outdated menuVersionId, compare prices & return 409 MENU_CHANGED if they differ!
+      if (input.menuVersionId && input.menuVersionId !== latestMenu.id) {
+        const clientVersion = await tx.menuVersion.findFirst({
+          where: { cafeId: cafe.id, id: input.menuVersionId },
+        });
+        let priceDrifted = true;
+        if (clientVersion) {
+          try {
+            const clientMenuMap = await buildMenuMapFromSnapshot(
+              tx,
+              cafe.id,
+              clientVersion.snapshotJson,
+            );
+            const clientPricing = computeOrderPricing({
+              requests: input.items,
+              menuMap: clientMenuMap,
+              taxEnabled: settings.taxEnabled,
+              taxPricingMode: settings.taxPricingMode,
+              defaultGstBps: settings.defaultGstBps,
+              deliveryFeePaise: input.channel === 'DELIVERY' ? settings.deliveryFeePaise : 0,
+            });
+            priceDrifted =
+              clientPricing.totalPaise !== pricing.totalPaise ||
+              clientPricing.taxTotalPaise !== pricing.taxTotalPaise;
+          } catch {
+            priceDrifted = true;
+          }
+        }
+        if (priceDrifted) {
+          throw new AppError(
+            409,
+            'MENU_CHANGED',
+            'Menu prices have changed. Please review your cart and try again.',
+            {
+              latestMenuVersionId: latestMenu.id,
+              latestVersionNumber: latestMenu.versionNumber,
+            },
+          );
+        }
+      }
+
+      // Pre-arrival 5-minute window validation (not past, <= 24h ahead, within opening hours)
       let arrivalWindowStart: Date | null = null;
       let arrivalWindowEnd: Date | null = null;
       let scheduledPrepAt: Date | null = null;
@@ -495,18 +764,21 @@ export async function placePublicOrder(
             'arrivalWindowStart is required for PRE_ARRIVAL orders.',
           );
         }
-        const parsedStart = new Date(input.arrivalWindowStart);
-        if (Number.isNaN(parsedStart.getTime())) {
-          throw new AppError(400, 'VALIDATION_ERROR', 'Invalid arrivalWindowStart timestamp.');
-        }
-        arrivalWindowStart = parsedStart;
-        arrivalWindowEnd = new Date(parsedStart.getTime() + 5 * 60 * 1000);
+        const win = await validateArrivalWindow(
+          tx,
+          cafe.id,
+          cafe.timezone,
+          input.arrivalWindowStart,
+          now,
+        );
+        arrivalWindowStart = win.arrivalWindowStart;
+        arrivalWindowEnd = win.arrivalWindowEnd;
         scheduledPrepAt = new Date(
-          parsedStart.getTime() - (pricing.maxPrepTimeMin + settings.prearrivalPrepBufferMin) * 60 * 1000,
+          arrivalWindowStart.getTime() -
+            (pricing.maxPrepTimeMin + settings.prearrivalPrepBufferMin) * 60 * 1000,
         );
       }
 
-      // BR-05: First-time customer detection
       const priorCompletedCount = await tx.order.count({
         where: {
           cafeId: cafe.id,
@@ -516,7 +788,6 @@ export async function placePublicOrder(
       });
       const isFirstTimeOrder = priorCompletedCount === 0;
 
-      // BR-04: Suspicious order flagging (high value or too many active unpaid orders)
       const activeUnpaidCount = await tx.order.count({
         where: {
           cafeId: cafe.id,
@@ -538,8 +809,6 @@ export async function placePublicOrder(
         virtualDevice.deviceCode,
       );
 
-      const rawTrackingToken = generateOpaqueToken();
-      const trackingTokenHash = hashToken(rawTrackingToken);
       const ackDeadlineAt = new Date(now.getTime() + settings.deviceAckTimeoutSec * 1000);
 
       const orderBase = await tx.order.create({
@@ -554,9 +823,10 @@ export async function placePublicOrder(
           tableId,
           tableSessionId,
           originDeviceId: virtualDevice.id,
-          menuVersionId: latestMenu?.id ?? null,
+          menuVersionId: latestMenu.id,
           idempotencyKey: input.idempotencyKey,
-          trackingTokenHash,
+          idempotencyRequestHash: requestHash,
+          trackingTokenHash: derivedTrackingTokenHash,
           subtotalPaise: pricing.subtotalPaise,
           taxTotalPaise: pricing.taxTotalPaise,
           deliveryFeePaise: pricing.deliveryFeePaise,
@@ -564,8 +834,10 @@ export async function placePublicOrder(
           taxPricingModeSnapshot: pricing.taxPricingModeSnapshot,
           isSuspiciousFlagged,
           isFirstTimeOrder,
-          deliveryAddress: input.channel === 'DELIVERY' ? input.deliveryAddress?.trim() ?? null : null,
-          deliveryLandmark: input.channel === 'DELIVERY' ? input.deliveryLandmark?.trim() ?? null : null,
+          deliveryAddress:
+            input.channel === 'DELIVERY' ? input.deliveryAddress?.trim() ?? null : null,
+          deliveryLandmark:
+            input.channel === 'DELIVERY' ? input.deliveryLandmark?.trim() ?? null : null,
           customerNote: input.customerNote?.trim() || null,
           ackDeadlineAt,
           promisedReadyAt: arrivalWindowEnd,
@@ -575,24 +847,14 @@ export async function placePublicOrder(
 
       await insertOrderItems(tx, cafe.id, orderBase.id, pricing.items);
 
-      let preArrivalDetail: {
-        arrivalWindowStart: Date;
-        arrivalWindowEnd: Date;
-        scheduledPrepAt: Date;
-      } | null = null;
       if (arrivalWindowStart && arrivalWindowEnd && scheduledPrepAt) {
-        preArrivalDetail = await tx.preArrivalDetail.create({
+        await tx.preArrivalDetail.create({
           data: {
             orderId: orderBase.id,
             cafeId: cafe.id,
             arrivalWindowStart,
             arrivalWindowEnd,
             scheduledPrepAt,
-          },
-          select: {
-            arrivalWindowStart: true,
-            arrivalWindowEnd: true,
-            scheduledPrepAt: true,
           },
         });
       }
@@ -607,30 +869,24 @@ export async function placePublicOrder(
         },
       });
 
-      const order = await tx.order.findUniqueOrThrow({
+      return tx.order.findUniqueOrThrow({
         where: { id: orderBase.id },
-        include: { items: { include: { modifiers: true } } },
+        include: PUBLIC_ORDER_INCLUDE,
       });
-
-      return { order: { ...order, preArrivalDetail }, rawTrackingToken };
     });
 
     return {
       statusCode: 201 as const,
-      data: serializePublicOrder(created.order, { trackingToken: created.rawTrackingToken }),
+      data: serializePublicOrder(created, { trackingToken: derivedTrackingToken }),
     };
   } catch (err) {
-    // Handle simultaneous duplicate Idempotency-Key race cleanly via DB UNIQUE violation!
     if (isUniqueConstraintError(err)) {
       const winner = await prisma.order.findUnique({
         where: { cafeId_idempotencyKey: { cafeId: cafe.id, idempotencyKey: input.idempotencyKey } },
-        include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+        include: PUBLIC_ORDER_INCLUDE,
       });
       if (winner) {
-        if (winner.customerId !== customerAuth.customerId) {
-          throw new AppError(409, 'IDEMPOTENCY_CONFLICT', 'Idempotency key already used.');
-        }
-        return { statusCode: 200 as const, data: serializePublicOrder(winner, { replayed: true }) };
+        return handleReplay(winner);
       }
     }
     throw err;
@@ -649,16 +905,20 @@ export interface CreateCounterOrderInput {
 export async function createCounterOrder(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   input: CreateCounterOrderInput,
 ) {
   const existingReplay = await prisma.order.findUnique({
     where: {
       cafeId_idempotencyKey: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
     },
-    include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+    include: STAFF_ORDER_INCLUDE,
   });
   if (existingReplay) {
-    return { statusCode: 200 as const, data: serializePublicOrder(existingReplay, { replayed: true }) };
+    return {
+      statusCode: 200 as const,
+      data: { ...serializeStaffOrder(existingReplay, includeCustomerPhone), replayed: true },
+    };
   }
 
   try {
@@ -670,7 +930,6 @@ export async function createCounterOrder(
       const settings = await ensureCafeSettings(tx, cafe.id);
       const now = new Date();
 
-      // Optional counter phone capture (does NOT require OTP, stored as UNVERIFIED_COUNTER).
       let customerId: string | null = null;
       if (input.customerPhone) {
         const phoneNormalized = normalizePhone(input.customerPhone);
@@ -720,14 +979,12 @@ export async function createCounterOrder(
       const latestMenu = await tx.menuVersion.findFirst({
         where: { cafeId: cafe.id, isPublished: true },
         orderBy: { versionNumber: 'desc' },
-        select: { id: true },
       });
+      if (!latestMenu) {
+        throw new AppError(422, 'MENU_NOT_PUBLISHED', 'This cafe has not published its menu yet.');
+      }
 
-      const menuMap = await loadPricableMenuMap(
-        tx,
-        cafe.id,
-        input.items.map((i) => i.menuItemId),
-      );
+      const menuMap = await buildMenuMapFromSnapshot(tx, cafe.id, latestMenu.snapshotJson);
       const pricing = computeOrderPricing({
         requests: input.items,
         menuMap,
@@ -747,11 +1004,11 @@ export async function createCounterOrder(
           businessDate,
           orderNumber,
           channel: 'COUNTER',
-          orderStatus: 'PREPARING', // Counter orders go straight to "Make now" (never QUEUED!)
+          orderStatus: 'PREPARING',
           paymentStatus: 'UNPAID',
           customerId,
           originDeviceId: deviceId,
-          menuVersionId: latestMenu?.id ?? null,
+          menuVersionId: latestMenu.id,
           idempotencyKey: input.idempotencyKey,
           receiptQrTokenHash,
           subtotalPaise: pricing.subtotalPaise,
@@ -783,21 +1040,27 @@ export async function createCounterOrder(
 
       return tx.order.findUniqueOrThrow({
         where: { id: createdBase.id },
-        include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+        include: STAFF_ORDER_INCLUDE,
       });
     });
 
-    return { statusCode: 201 as const, data: serializePublicOrder(order) };
+    return {
+      statusCode: 201 as const,
+      data: serializeStaffOrder(order, includeCustomerPhone),
+    };
   } catch (err) {
     if (isUniqueConstraintError(err)) {
       const winner = await prisma.order.findUnique({
         where: {
           cafeId_idempotencyKey: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
         },
-        include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+        include: STAFF_ORDER_INCLUDE,
       });
       if (winner) {
-        return { statusCode: 200 as const, data: serializePublicOrder(winner, { replayed: true }) };
+        return {
+          statusCode: 200 as const,
+          data: { ...serializeStaffOrder(winner, includeCustomerPhone), replayed: true },
+        };
       }
     }
     throw err;
@@ -807,7 +1070,7 @@ export async function createCounterOrder(
 export async function listCustomerOrders(prisma: PrismaClient, auth: CustomerAuthContext) {
   const orders = await prisma.order.findMany({
     where: { cafeId: auth.cafeId, customerId: auth.customerId },
-    include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+    include: PUBLIC_ORDER_INCLUDE,
     orderBy: { createdAt: 'desc' },
     take: 50,
   });
@@ -821,12 +1084,11 @@ export async function getOrderByTrackingToken(
 ) {
   const order = await prisma.order.findUnique({
     where: { trackingTokenHash: hashToken(rawTrackingToken) },
-    include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+    include: PUBLIC_ORDER_INCLUDE,
   });
   if (!order) {
     throw new AppError(404, 'NOT_FOUND', 'Order not found.');
   }
-  // If a customer cookie is supplied, enforce strict ownership (never leak another customer's order).
   if (
     customerAuth &&
     (order.cafeId !== customerAuth.cafeId || order.customerId !== customerAuth.customerId)
@@ -845,13 +1107,12 @@ export async function cancelOrderByCustomer(
   return prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { trackingTokenHash: hashToken(rawTrackingToken) },
-      include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+      select: { id: true, cafeId: true, customerId: true },
     });
     if (!order || order.cafeId !== customerAuth.cafeId || order.customerId !== customerAuth.customerId) {
       throw new AppError(404, 'NOT_FOUND', 'Order not found.');
     }
 
-    // Lock order row to serialize concurrent status transitions.
     await tx.$queryRaw`SELECT id FROM orders WHERE id = ${order.id}::uuid FOR UPDATE`;
     const locked = await tx.order.findUniqueOrThrow({ where: { id: order.id } });
 
@@ -871,7 +1132,7 @@ export async function cancelOrderByCustomer(
         cancelRejectReason: 'CUSTOMER_CANCELLED',
         cancelRejectNote: note?.trim() || null,
       },
-      include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+      include: PUBLIC_ORDER_INCLUDE,
     });
 
     await tx.orderStatusEvent.create({
@@ -892,6 +1153,7 @@ export async function cancelOrderByCustomer(
 export async function listStaffOrders(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   statusFilter?: OrderStatus,
 ) {
   const orders = await prisma.order.findMany({
@@ -899,26 +1161,27 @@ export async function listStaffOrders(
       cafeId: auth.activeCafeId,
       ...(statusFilter ? { orderStatus: statusFilter } : {}),
     },
-    include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+    include: STAFF_ORDER_INCLUDE,
     orderBy: { createdAt: 'desc' },
     take: 100,
   });
-  return orders.map((o) => serializePublicOrder(o));
+  return orders.map((o) => serializeStaffOrder(o, includeCustomerPhone));
 }
 
 export async function getStaffOrderById(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   orderId: string,
 ) {
   const order = await prisma.order.findFirst({
     where: { id: orderId, cafeId: auth.activeCafeId },
-    include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+    include: STAFF_ORDER_INCLUDE,
   });
   if (!order) {
     throw new AppError(404, 'NOT_FOUND', 'Order not found.');
   }
-  return serializePublicOrder(order);
+  return serializeStaffOrder(order, includeCustomerPhone);
 }
 
 async function lockStaffOrder(tx: TxClient, cafeId: string, orderId: string) {
@@ -939,6 +1202,7 @@ async function lockStaffOrder(tx: TxClient, cafeId: string, orderId: string) {
 export async function ackOrder(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   orderId: string,
   deviceId?: string,
 ) {
@@ -985,7 +1249,7 @@ export async function ackOrder(
         confirmedAt: now,
         ...(nextStatus === 'PREPARING' ? { preparingStartedAt: now } : {}),
       },
-      include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+      include: STAFF_ORDER_INCLUDE,
     });
 
     await tx.orderStatusEvent.create({
@@ -1000,13 +1264,14 @@ export async function ackOrder(
       },
     });
 
-    return serializePublicOrder(updated);
+    return serializeStaffOrder(updated, includeCustomerPhone);
   });
 }
 
 export async function acceptOrder(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   orderId: string,
 ) {
   return prisma.$transaction(async (tx) => {
@@ -1021,7 +1286,7 @@ export async function acceptOrder(
         orderStatus: nextStatus,
         ...(nextStatus === 'PREPARING' ? { preparingStartedAt: now } : {}),
       },
-      include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+      include: STAFF_ORDER_INCLUDE,
     });
 
     await tx.orderStatusEvent.create({
@@ -1035,13 +1300,14 @@ export async function acceptOrder(
       },
     });
 
-    return serializePublicOrder(updated);
+    return serializeStaffOrder(updated, includeCustomerPhone);
   });
 }
 
 export async function rejectOrder(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   orderId: string,
   reason: CancelRejectReason,
   note?: string,
@@ -1058,7 +1324,7 @@ export async function rejectOrder(
         cancelRejectReason: reason,
         cancelRejectNote: note?.trim() || null,
       },
-      include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+      include: STAFF_ORDER_INCLUDE,
     });
 
     await tx.orderStatusEvent.create({
@@ -1073,13 +1339,14 @@ export async function rejectOrder(
       },
     });
 
-    return serializePublicOrder(updated);
+    return serializeStaffOrder(updated, includeCustomerPhone);
   });
 }
 
 export async function transitionOrderByStaff(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   orderId: string,
   toStatus: 'PREPARING' | 'READY' | 'OUT_FOR_DELIVERY' | 'COMPLETED',
 ) {
@@ -1087,6 +1354,13 @@ export async function transitionOrderByStaff(
     const locked = await lockStaffOrder(tx, auth.activeCafeId, orderId);
     assertTransitionAllowed(locked.orderStatus, toStatus, locked.channel);
     const now = new Date();
+
+    if (locked.preArrivalDetail && (toStatus === 'READY' || toStatus === 'COMPLETED')) {
+      await tx.preArrivalDetail.update({
+        where: { orderId: locked.id },
+        data: { isApproaching: false, approxDistanceMeters: null, lastLocationPingAt: null },
+      });
+    }
 
     const updated = await tx.order.update({
       where: { id: locked.id },
@@ -1096,16 +1370,8 @@ export async function transitionOrderByStaff(
         ...(toStatus === 'READY' ? { readyAt: now } : {}),
         ...(toStatus === 'COMPLETED' ? { completedAt: now } : {}),
       },
-      include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+      include: STAFF_ORDER_INCLUDE,
     });
-
-    // Clear ephemeral location ping fields if present when reaching READY/COMPLETED.
-    if (locked.preArrivalDetail && (toStatus === 'READY' || toStatus === 'COMPLETED')) {
-      await tx.preArrivalDetail.update({
-        where: { orderId: locked.id },
-        data: { isApproaching: false, approxDistanceMeters: null, lastLocationPingAt: null },
-      });
-    }
 
     await tx.orderStatusEvent.create({
       data: {
@@ -1118,13 +1384,14 @@ export async function transitionOrderByStaff(
       },
     });
 
-    return serializePublicOrder(updated);
+    return serializeStaffOrder(updated, includeCustomerPhone);
   });
 }
 
 export async function cancelOrderByStaff(
   prisma: PrismaClient,
   auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
   orderId: string,
   reason: CancelRejectReason,
   note: string,
@@ -1132,6 +1399,13 @@ export async function cancelOrderByStaff(
   return prisma.$transaction(async (tx) => {
     const locked = await lockStaffOrder(tx, auth.activeCafeId, orderId);
     assertTransitionAllowed(locked.orderStatus, 'CANCELLED', locked.channel);
+
+    if (locked.preArrivalDetail) {
+      await tx.preArrivalDetail.update({
+        where: { orderId: locked.id },
+        data: { isApproaching: false, approxDistanceMeters: null, lastLocationPingAt: null },
+      });
+    }
 
     const updated = await tx.order.update({
       where: { id: locked.id },
@@ -1141,7 +1415,7 @@ export async function cancelOrderByStaff(
         cancelRejectReason: reason,
         cancelRejectNote: note.trim(),
       },
-      include: { items: { include: { modifiers: true } }, preArrivalDetail: true },
+      include: STAFF_ORDER_INCLUDE,
     });
 
     await tx.orderStatusEvent.create({
@@ -1170,7 +1444,7 @@ export async function cancelOrderByStaff(
       },
     });
 
-    return serializePublicOrder(updated);
+    return serializeStaffOrder(updated, includeCustomerPhone);
   });
 }
 
@@ -1244,6 +1518,10 @@ export async function runOrderAckExpiry(
           cancelRejectReason: 'CAFE_DEVICE_NO_ACK',
         },
       });
+      await tx.preArrivalDetail.updateMany({
+        where: { orderId: row.id },
+        data: { isApproaching: false, approxDistanceMeters: null, lastLocationPingAt: null },
+      });
       await tx.orderStatusEvent.create({
         data: {
           cafeId: row.cafe_id,
@@ -1252,6 +1530,57 @@ export async function runOrderAckExpiry(
           toStatus: 'EXPIRED',
           actorType: 'system',
           reason: 'CAFE_DEVICE_NO_ACK',
+        },
+      });
+    }
+    return due.length;
+  });
+}
+
+/**
+ * Durable acceptance SLA expiry ticker: expires unaccepted PENDING_ACCEPTANCE orders
+ * after the cafe's deliveryAcceptTimeoutSec (default 600s / 10 min) using FOR UPDATE SKIP LOCKED.
+ */
+export async function runUnacceptedOrderExpiry(
+  prisma: PrismaClient,
+  now = new Date(),
+): Promise<number> {
+  return prisma.$transaction(async (tx) => {
+    const due = await tx.$queryRaw<
+      Array<{ id: string; cafe_id: string; payment_status: string }>
+    >`
+      SELECT o.id, o.cafe_id, o.payment_status
+      FROM orders o
+      LEFT JOIN cafe_settings cs ON cs.cafe_id = o.cafe_id
+      WHERE o.order_status = 'PENDING_ACCEPTANCE'
+        AND COALESCE(o.confirmed_at, o.created_at) + make_interval(secs => COALESCE(cs.delivery_accept_timeout_sec, 600)) <= ${now}
+      ORDER BY COALESCE(o.confirmed_at, o.created_at) ASC
+      LIMIT 100
+      FOR UPDATE OF o SKIP LOCKED
+    `;
+
+    for (const row of due) {
+      await tx.order.update({
+        where: { id: row.id },
+        data: {
+          orderStatus: 'EXPIRED',
+          ...(row.payment_status === 'UNPAID' ? { paymentStatus: 'VOIDED' } : {}),
+          cancelRejectReason: 'UNPAID_TIMEOUT',
+          cancelRejectNote: 'ACCEPTANCE_SLA_EXPIRED',
+        },
+      });
+      await tx.preArrivalDetail.updateMany({
+        where: { orderId: row.id },
+        data: { isApproaching: false, approxDistanceMeters: null, lastLocationPingAt: null },
+      });
+      await tx.orderStatusEvent.create({
+        data: {
+          cafeId: row.cafe_id,
+          orderId: row.id,
+          fromStatus: 'PENDING_ACCEPTANCE',
+          toStatus: 'EXPIRED',
+          actorType: 'system',
+          reason: 'ACCEPTANCE_SLA_EXPIRED',
         },
       });
     }
