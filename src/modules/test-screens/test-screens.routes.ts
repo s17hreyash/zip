@@ -17,11 +17,15 @@ const STATIC_ASSETS: Record<string, { file: string; contentType: string }> = {
   '/test/customer': { file: 'customer.html', contentType: 'text/html; charset=utf-8' },
   '/test/kitchen': { file: 'kitchen.html', contentType: 'text/html; charset=utf-8' },
   '/test/counter': { file: 'counter.html', contentType: 'text/html; charset=utf-8' },
+  '/test/setup': { file: 'setup.html', contentType: 'text/html; charset=utf-8' },
+  '/test/print': { file: 'print.html', contentType: 'text/html; charset=utf-8' },
   '/test/styles.css': { file: 'styles.css', contentType: 'text/css; charset=utf-8' },
   '/test/common.js': { file: 'common.js', contentType: 'application/javascript; charset=utf-8' },
   '/test/customer.js': { file: 'customer.js', contentType: 'application/javascript; charset=utf-8' },
   '/test/kitchen.js': { file: 'kitchen.js', contentType: 'application/javascript; charset=utf-8' },
   '/test/counter.js': { file: 'counter.js', contentType: 'application/javascript; charset=utf-8' },
+  '/test/setup.js': { file: 'setup.js', contentType: 'application/javascript; charset=utf-8' },
+  '/test/print.js': { file: 'print.js', contentType: 'application/javascript; charset=utf-8' },
 };
 
 /**

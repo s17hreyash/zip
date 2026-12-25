@@ -1,13 +1,23 @@
 body {
   font-family: system-ui, -apple-system, sans-serif;
-  margin: 16px;
-  max-width: 1100px;
+  margin: 14px;
+  max-width: 1180px;
   color: #111;
-  background: #fafafa;
+  background: #f5f5f5;
   line-height: 1.4;
 }
-h1, h2, h3 { margin: 12px 0 8px; }
-nav a { margin-right: 12px; }
+h1, h2, h3 { margin: 10px 0 8px; }
+nav {
+  background: #fff;
+  border: 1px solid #ccc;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+nav a { color: #111; text-decoration: none; font-weight: 600; }
+nav a:hover { text-decoration: underline; }
 section, .card {
   background: #fff;
   border: 1px solid #ccc;
@@ -16,27 +26,64 @@ section, .card {
 }
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 6px 0; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.table-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.table-tile {
+  min-height: 82px;
+  padding: 10px;
+  border: 2px solid #999;
+  background: #fff;
+  cursor: pointer;
+  text-align: left;
+}
+.table-tile.free { border-color: #6b7280; background: #fff; }
+.table-tile.running { border-color: #d97706; background: #fffbeb; }
+.table-tile.unpaid { border-color: #b91c1c; background: #fef2f2; }
+.counter-layout { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; }
+@media (max-width: 820px) {
+  .counter-layout { grid-template-columns: 1fr; }
+}
 input, select, textarea, button {
   font: inherit;
-  padding: 6px 8px;
-  border: 1px solid #999;
+  padding: 7px 10px;
+  border: 1px solid #888;
   background: #fff;
 }
-button { cursor: pointer; background: #eee; }
-button.primary { background: #111; color: #fff; border-color: #111; }
-button.danger { border-color: #b00; color: #b00; }
+button { cursor: pointer; background: #eee; min-height: 40px; }
+button.primary { background: #111; color: #fff; border-color: #111; font-weight: 600; }
+button.big { min-height: 48px; padding: 10px 18px; font-size: 1.05em; font-weight: 700; }
+button.danger { border-color: #b91c1c; color: #b91c1c; background: #fff; }
+button.menu-btn { min-height: 54px; text-align: left; background: #fff; border: 1px solid #666; }
+details.more-box { margin-top: 8px; border-top: 1px dashed #ccc; padding-top: 6px; }
+details.more-box summary { cursor: pointer; color: #333; font-weight: 600; }
 .muted { color: #555; font-size: 0.9em; }
 .badge {
   display: inline-block;
-  border: 1px solid #999;
-  padding: 1px 6px;
-  font-size: 0.8em;
+  border: 1px solid #888;
+  padding: 2px 6px;
+  font-size: 0.78em;
   margin-right: 4px;
+  background: #f9f9f9;
 }
-.warn { border-color: #b45309; background: #fffbeb; padding: 8px; margin: 6px 0; }
-.err { border-color: #b91c1c; background: #fef2f2; color: #991b1b; padding: 8px; margin: 6px 0; }
-.ok { border-color: #15803d; background: #f0fdf4; color: #166534; padding: 8px; margin: 6px 0; }
+.badge.unpaid { border-color: #b91c1c; color: #991b1b; background: #fef2f2; }
+.badge.running { border-color: #b45309; color: #92400e; background: #fffbeb; }
+.badge.paid { border-color: #15803d; color: #166534; background: #f0fdf4; }
+.warn { border: 1px solid #b45309; background: #fffbeb; padding: 8px; margin: 6px 0; }
+.err { border: 1px solid #b91c1c; background: #fef2f2; color: #991b1b; padding: 8px; margin: 6px 0; }
+.ok { border: 1px solid #15803d; background: #f0fdf4; color: #166534; padding: 8px; margin: 6px 0; }
 .hidden { display: none; }
 pre { white-space: pre-wrap; word-break: break-word; background: #f4f4f4; padding: 8px; border: 1px solid #ddd; }
-table { border-collapse: collapse; width: 100%; }
-th, td { border: 1px solid #ccc; padding: 6px; text-align: left; vertical-align: top; }
+
+/* Browser thermal print layout (58mm and 80mm) */
+.print-wrap { background: #fff; margin: 0 auto; padding: 6px; color: #000; font-family: ui-monospace, Consolas, monospace; font-size: 12px; border: 1px solid #ccc; }
+.print-wrap.w58 { width: 54mm; font-size: 10.5px; }
+.print-wrap.w80 { width: 76mm; font-size: 12px; }
+.print-center { text-align: center; }
+.print-line { border-top: 1px dashed #000; margin: 6px 0; }
+.print-row { display: flex; justify-content: space-between; gap: 6px; }
+.print-dup { border: 2px solid #000; text-align: center; font-weight: 900; padding: 3px; margin: 4px 0; letter-spacing: 1px; }
+.print-notice { text-align: center; font-weight: 700; border: 1px solid #000; padding: 3px; margin: 4px 0; }
+@media print {
+  body { background: #fff; margin: 0; padding: 0; }
+  .no-print { display: none !important; }
+  .print-wrap { border: none; margin: 0; padding: 2mm; }
+}

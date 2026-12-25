@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.ZIP — Quick Setup</title>
+  <link rel="stylesheet" href="/test/styles.css">
+</head>
+<body>
+  <nav>
+    <a href="/test">Home</a>
+    <a href="/test/counter">Counter</a>
+    <a href="/test/kitchen">Kitchen</a>
+    <a href="/test/setup">Setup</a>
+    <a href="/test/customer">Customer</a>
+  </nav>
+  <h1>Cafe Quick Setup (Owner / Manager)</h1>
+  <div id="status" class="hidden"></div>
+
+  <section id="loginSection">
+    <h2>Staff Sign-In</h2>
+    <div class="row">
+      <label>Email: <input id="loginEmail" placeholder="owner@demo.local"></label>
+      <label>Password: <input id="loginPass" type="password"></label>
+      <button id="loginBtn" class="primary">Sign In</button>
+    </div>
+  </section>
+
+  <div id="setupSection" class="hidden grid">
+    <section class="card">
+      <h2>1. Register Device</h2>
+      <div class="row">
+        <input id="setupDevCode" placeholder="Code e.g. C1" maxlength="2">
+        <input id="setupDevLabel" placeholder="Counter 1">
+        <button id="addDevBtn" class="primary">Add Device</button>
+      </div>
+      <div id="devList" class="muted"></div>
+    </section>
+
+    <section class="card">
+      <h2>2. Create Table &amp; QR Link</h2>
+      <div class="row">
+        <input id="setupTblLabel" placeholder="T1">
+        <button id="addTblBtn" class="primary">Add Table</button>
+      </div>
+      <div id="tblList" class="muted"></div>
+    </section>
+
+    <section class="card">
+      <h2>3. UPI Settings (Owner only)</h2>
+      <div class="row">
+        <input id="setupUpiId" placeholder="cafe@okicici">
+        <input id="setupUpiName" placeholder="Demo Cafe">
+        <button id="saveUpiBtn" class="primary">Save UPI</button>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>4. Menu &amp; Publish</h2>
+      <div class="row">
+        <input id="setupCatName" placeholder="Coffee">
+        <button id="addCatBtn">Add Category</button>
+      </div>
+      <div class="row">
+        <select id="setupCatSelect"></select>
+        <input id="setupItemName" placeholder="Cold Coffee">
+        <input id="setupItemRs" type="number" step="1" placeholder="Price Rs">
+        <button id="addItemBtn">Add Item</button>
+      </div>
+      <div class="row">
+        <button id="publishMenuBtn" class="big primary">Publish Menu</button>
+      </div>
+    </section>
+  </div>
+
+  <script src="/test/common.js"></script>
+  <script src="/test/setup.js"></script>
+</body>
+</html>

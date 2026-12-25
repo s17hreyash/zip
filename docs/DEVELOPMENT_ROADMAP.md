@@ -27,8 +27,9 @@ flowchart LR
     M4 --> M6["M6: Payments, Splits, Invoices & Day-End"]
     M5 --> M7["M7: Plain Test Screens (D-07)"]
     M6 --> M7
+    M7 --> M75["M7.5: Fast Counter Billing & Browser Print"]
     M6 --> M8["M8: Offline Sync & PIN Unlock"]
-    M7 --> M8
+    M75 --> M8
     M8 --> M9["M9: Printing Adapters & Cert"]
     M8 --> M10["M10: Feedback, Erasure & Basic Reports"]
     M9 --> M11["M11: Hardening & Trial Readiness"]
@@ -122,6 +123,17 @@ flowchart LR
 - **Runnable Acceptance Tests (Manual End-to-End):**
   - Place a pre-arrival order on mobile browser → ACK fires automatically → appears under **`Not yet`** → tap `"I've arrived"` → moves to **`Make now`** → tap **`Ready`** → verify Cash/UPI → **`Completed`**.
   - Test on real Android Chrome and iPhone Safari browsers.
+
+### **M7.5 — Fast Counter Billing, Browser Thermal Print, Table Grid & Cart**
+- **Depends on:** M7.
+- **Scope:** Atomic one-tap settle (`POST /staff/orders/:id/settle`, `POST /staff/table-sessions/:sessionId/settle` — records payment, issues bill on full settle, completes **only** if already `READY`, double-tap idempotent, UPI requires explicit confirmation, keeps split pay), **browser print 58mm/80mm receipts & KOT** (`POST /staff/.../print` + `/test/print` with `DUPLICATE` reprint marking + audit log, `"TEST BILL - NOT A TAX INVOICE"` until tax confirmed, XSS-safe escaping; direct ESC/POS stays in M9), **Table Grid view** (`GET /staff/tables/overview` showing `FREE`, `RUNNING`, `UNPAID`), **single multi-item cart with quantities & modifiers** (`Send to kitchen` or `Settle now`), one large next-action button per order, rare actions behind `More`, and separate `/test/setup` page.
+- **Runnable Acceptance Tests:**
+  - One-tap settle (`CASH`) pays + invoices in one transaction; `PREPARING` stays in kitchen queue, `READY` completes to `COMPLETED`.
+  - `UPI` settle without `upiConfirmed: true` fails `400 UPI_CONFIRMATION_REQUIRED`.
+  - Double-tap with same `Idempotency-Key` (including concurrent calls) creates 1 payment and 1 invoice; different key after full settle returns `409 ALREADY_SETTLED`.
+  - Split settle records partial payment (`PARTIALLY_PAID`), keeps order in queue, and issues invoice on final payment.
+  - First print returns `isDuplicate: false` and `"TEST BILL - NOT A TAX INVOICE"`; reprint returns `isDuplicate: true` (`DUPLICATE`) and logs `print.*_reprinted` in `audit_logs`.
+  - Table grid classifies tables accurately as `FREE`, `RUNNING`, and `UNPAID` with strict cafe isolation.
 
 ### **M8 — Offline Counter Billing, PIN Unlock & Sync Reconciliation**
 - **Depends on:** M6, M7.

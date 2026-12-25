@@ -16,12 +16,17 @@ import {
   getDayEndPreview,
   getOrderUpiQr,
   getTableSessionUpiQr,
+  getTablesOverview,
   issueOrderInvoice,
   issueTableSessionInvoice,
   listTableSessions,
+  prepareOrderPrint,
+  prepareTableSessionPrint,
   recordOrderPayment,
   recordRefund,
   recordTableSessionPayment,
+  settleOrder,
+  settleTableSession,
   verifyPayment,
   waiveOrderBalance,
   waiveTableSessionBalance,
@@ -350,6 +355,113 @@ export async function registerBillingRoutes(
   );
 
   // --- Day-End Closing ---
+
+  app.get(
+    '/api/v1/staff/tables/overview',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const tables = await getTablesOverview(deps.prisma, req.staffAuth!);
+      return reply.code(200).send({ data: { tables }, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/orders/:id/settle',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const idempotencyKey = requireIdempotencyKey(req);
+      const params = z.object({ id: uuidSchema }).safeParse(req.params);
+      const body = z
+        .object({
+          method: z.enum(['CASH', 'UPI']),
+          upiConfirmed: z.boolean().optional(),
+          upiReference: z.string().trim().max(64).optional(),
+          deviceId: uuidSchema.optional(),
+          amountPaise: z.number().int().positive().max(100_000_000).optional(),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid settle payload.');
+      }
+      const result = await settleOrder(deps.prisma, req.staffAuth!, params.data.id, {
+        idempotencyKey,
+        ...body.data,
+      });
+      return reply.code(result.statusCode).send({ data: result.data, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/table-sessions/:sessionId/settle',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const idempotencyKey = requireIdempotencyKey(req);
+      const params = z.object({ sessionId: uuidSchema }).safeParse(req.params);
+      const body = z
+        .object({
+          method: z.enum(['CASH', 'UPI']),
+          upiConfirmed: z.boolean().optional(),
+          upiReference: z.string().trim().max(64).optional(),
+          deviceId: uuidSchema.optional(),
+          amountPaise: z.number().int().positive().max(100_000_000).optional(),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid session settle payload.');
+      }
+      const result = await settleTableSession(deps.prisma, req.staffAuth!, params.data.sessionId, {
+        idempotencyKey,
+        ...body.data,
+      });
+      return reply.code(result.statusCode).send({ data: result.data, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/orders/:id/print',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ id: uuidSchema }).safeParse(req.params);
+      const body = z
+        .object({
+          type: z.enum(['RECEIPT', 'KOT']),
+          paperWidthMm: z.union([z.literal(58), z.literal(80)]).default(80),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid print payload.');
+      }
+      const data = await prepareOrderPrint(deps.prisma, req.staffAuth!, params.data.id, body.data);
+      return reply.code(200).send({ data, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/table-sessions/:sessionId/print',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ sessionId: uuidSchema }).safeParse(req.params);
+      const body = z
+        .object({
+          paperWidthMm: z.union([z.literal(58), z.literal(80)]).default(80),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid session print payload.');
+      }
+      const data = await prepareTableSessionPrint(
+        deps.prisma,
+        req.staffAuth!,
+        params.data.sessionId,
+        body.data,
+      );
+      return reply.code(200).send({ data, meta: { requestId: req.id } });
+    },
+  );
 
   app.get(
     '/api/v1/staff/day-end/:businessDate',

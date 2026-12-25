@@ -2172,3 +2172,748 @@ export async function listTableSessions(
     };
   });
 }
+
+// ---------------------------------------------------------------------------
+// 7. Milestone M7.5 — One-Tap Settle, Reprint-Audited Print & Table Grid
+// ---------------------------------------------------------------------------
+
+export interface SettleTargetInput {
+  idempotencyKey: string;
+  method: PaymentMethod;
+  upiConfirmed?: boolean | undefined;
+  upiReference?: string | undefined;
+  deviceId?: string | undefined;
+  amountPaise?: number | undefined;
+}
+
+const KITCHEN_RUNNING_STATUSES = [
+  'PENDING_ACK',
+  'PENDING_ACCEPTANCE',
+  'NOT_YET',
+  'PREPARING',
+  'READY',
+] as const;
+
+const UNPAID_TABLE_STATUSES: PaymentStatus[] = [
+  'UNPAID',
+  'PARTIALLY_PAID',
+  'PENDING_VERIFICATION',
+  'FAILED',
+  'REFUND_PENDING',
+];
+
+function assertUpiConfirmed(method: PaymentMethod, upiConfirmed?: boolean): void {
+  if (method === 'UPI' && upiConfirmed !== true) {
+    throw new AppError(
+      400,
+      'UPI_CONFIRMATION_REQUIRED',
+      'Please confirm that the UPI payment has arrived before settling.',
+    );
+  }
+}
+
+/**
+ * Atomic one-tap settle for a standalone order:
+ * 1) Records verified Cash / confirmed UPI payment (partial allowed for split pay).
+ * 2) When remaining balance hits 0, issues the invoice inside the SAME transaction.
+ * 3) ONLY if the order is already READY (and fully PAID), completes it to COMPLETED;
+ *    otherwise leaves it in the kitchen queue.
+ * 4) Same Idempotency-Key safely replays 200 without charging or billing twice.
+ */
+export async function settleOrder(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  orderId: string,
+  input: SettleTargetInput,
+) {
+  assertUpiConfirmed(input.method, input.upiConfirmed);
+  if (input.amountPaise !== undefined && (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0)) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'amountPaise must be a positive integer.');
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const order = await lockOrder(tx, auth.activeCafeId, orderId);
+    if (order.tableSessionId !== null) {
+      throw new AppError(
+        409,
+        'USE_TABLE_SESSION_BILLING',
+        'Settle dine-in orders at the table session level.',
+      );
+    }
+
+    const existingReplay = await tx.payment.findFirst({
+      where: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
+    });
+    if (existingReplay) {
+      if (existingReplay.orderId !== order.id || existingReplay.method !== input.method) {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'This Idempotency-Key was already used for a different payment.',
+        );
+      }
+      const payState = await loadPaymentsAndRefundSum(tx, auth.activeCafeId, { orderId: order.id });
+      const existingInv = order.invoices[0] ?? null;
+      return {
+        statusCode: 200 as const,
+        data: {
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          orderStatus: order.orderStatus,
+          paymentStatus: order.paymentStatus,
+          completed: order.orderStatus === 'COMPLETED',
+          paidPaise: payState.paidSumPaise,
+          remainingPaise: Math.max(
+            0,
+            order.totalPaise - payState.paidSumPaise - payState.waivedSumPaise,
+          ),
+          totalPaise: order.totalPaise,
+          payment: serializePayment(existingReplay),
+          invoice: existingInv ? serializeInvoice(existingInv) : null,
+          replayed: true,
+        },
+      };
+    }
+
+    if (isTerminalVoidOrderStatus(order.orderStatus)) {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `Cannot settle an order in status ${order.orderStatus}.`,
+      );
+    }
+    if (order.orderStatus === 'PENDING_ACK' || order.orderStatus === 'PENDING_ACCEPTANCE') {
+      throw new AppError(
+        409,
+        'ORDER_NOT_ACCEPTED',
+        `Accept the order before settling (current status: ${order.orderStatus}).`,
+      );
+    }
+
+    const payState = await loadPaymentsAndRefundSum(tx, auth.activeCafeId, { orderId: order.id });
+    const remainingBefore = Math.max(
+      0,
+      order.totalPaise - payState.paidSumPaise - payState.waivedSumPaise,
+    );
+    if (remainingBefore === 0) {
+      throw new AppError(409, 'ALREADY_SETTLED', 'This order has already been settled.');
+    }
+
+    const chargePaise = input.amountPaise ?? remainingBefore;
+    if (payState.paidSumPaise + payState.pendingSumPaise + payState.waivedSumPaise + chargePaise > order.totalPaise) {
+      throw new AppError(
+        409,
+        'OVERPAYMENT_NOT_ALLOWED',
+        'Payment amount would exceed the order total.',
+      );
+    }
+
+    const now = new Date();
+    const payment = await tx.payment.create({
+      data: {
+        cafeId: auth.activeCafeId,
+        orderId: order.id,
+        tableSessionId: null,
+        method: input.method,
+        status: 'PAID',
+        amountPaise: chargePaise,
+        idempotencyKey: input.idempotencyKey,
+        upiReference: input.upiReference?.trim() || null,
+        verifiedByUserId: auth.userId,
+        verifiedAt: now,
+      },
+    });
+
+    const allPayments = [...payState.payments, payment];
+    const nextPaymentStatus = derivePaymentStatus({
+      targetTotalPaise: order.totalPaise,
+      isTerminalVoid: false,
+      payments: allPayments,
+      refundedSumPaise: payState.refundedSumPaise,
+    });
+
+    const newPaid = payState.paidSumPaise + chargePaise;
+    const remainingAfter = Math.max(0, order.totalPaise - newPaid - payState.waivedSumPaise);
+
+    let invoice = order.invoices[0] ?? null;
+    if (!invoice && nextPaymentStatus === 'PAID') {
+      const cafe = await tx.cafe.findUniqueOrThrow({
+        where: { id: auth.activeCafeId },
+        select: { invoiceCafeCode: true, gstin: true, timezone: true },
+      });
+      const device = await resolveBillingDevice(tx, auth.activeCafeId, input.deviceId, order.originDeviceId);
+      const fy = getIndianFinancialYear(now, cafe.timezone);
+      const alloc = await allocateNextInvoiceNumberInTx(tx, {
+        cafeId: auth.activeCafeId,
+        invoiceCafeCode: cafe.invoiceCafeCode,
+        deviceId: device.id,
+        deviceCode: device.deviceCode,
+        financialYear: fy,
+      });
+      const cgstPaise = order.items.reduce((sum, i) => sum + i.cgstPaiseSnapshot, 0);
+      const sgstPaise = order.items.reduce((sum, i) => sum + i.sgstPaiseSnapshot, 0);
+      const taxableAmountPaise =
+        order.taxPricingModeSnapshot === 'EXCLUSIVE'
+          ? Math.max(0, order.subtotalPaise - order.discountPaise)
+          : Math.max(0, order.subtotalPaise - order.discountPaise - (cgstPaise + sgstPaise));
+
+      invoice = await tx.invoice.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          orderId: order.id,
+          tableSessionId: null,
+          invoiceSeriesId: alloc.invoiceSeriesId,
+          deviceId: device.id,
+          gstin: cafe.gstin,
+          financialYear: fy,
+          sequenceNumber: alloc.sequenceNumber,
+          invoiceNumber: alloc.invoiceNumber,
+          taxableAmountPaise,
+          discountPaise: order.discountPaise,
+          cgstPaise,
+          sgstPaise,
+          totalPaise: order.totalPaise,
+          issuedAt: now,
+        },
+      });
+    }
+
+    const shouldComplete = nextPaymentStatus === 'PAID' && order.orderStatus === 'READY';
+    const nextOrderStatus = shouldComplete ? 'COMPLETED' : order.orderStatus;
+
+    if (shouldComplete) {
+      await tx.preArrivalDetail.updateMany({
+        where: { orderId: order.id },
+        data: { isApproaching: false, approxDistanceMeters: null, lastLocationPingAt: null },
+      });
+    }
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        paymentStatus: nextPaymentStatus,
+        orderStatus: nextOrderStatus,
+        ...(shouldComplete ? { completedAt: now } : {}),
+      },
+    });
+
+    if (shouldComplete) {
+      await tx.orderStatusEvent.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          orderId: order.id,
+          fromStatus: 'READY',
+          toStatus: 'COMPLETED',
+          actorType: 'staff',
+          actorUserId: auth.userId,
+          reason: 'SETTLED_AT_COUNTER',
+        },
+      });
+    }
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'order.settled',
+      entityType: 'order',
+      entityId: order.id,
+      metadata: {
+        method: input.method,
+        amountPaise: chargePaise,
+        paymentStatus: nextPaymentStatus,
+        completed: shouldComplete,
+        invoiceNumber: invoice?.invoiceNumber ?? null,
+      },
+    });
+
+    return {
+      statusCode: 201 as const,
+      data: {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        orderStatus: nextOrderStatus,
+        paymentStatus: nextPaymentStatus,
+        completed: shouldComplete,
+        paidPaise: newPaid,
+        remainingPaise: remainingAfter,
+        totalPaise: order.totalPaise,
+        payment: serializePayment(payment),
+        invoice: invoice ? serializeInvoice(invoice) : null,
+        replayed: false,
+      },
+    };
+  });
+}
+
+/**
+ * Atomic one-tap settle for a table session:
+ * Records payment, issues consolidated invoice when fully paid, and completes
+ * ONLY orders that are already READY (others stay in the kitchen queue).
+ */
+export async function settleTableSession(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  sessionId: string,
+  input: SettleTargetInput,
+) {
+  assertUpiConfirmed(input.method, input.upiConfirmed);
+  if (input.amountPaise !== undefined && (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0)) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'amountPaise must be a positive integer.');
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const session = await lockTableSession(tx, auth.activeCafeId, sessionId);
+    const totals = computeTableSessionTotals(session);
+    if (totals.activeOrders.length === 0) {
+      throw new AppError(422, 'NO_BILLABLE_ORDERS', 'Table session has no billable orders.');
+    }
+
+    const existingReplay = await tx.payment.findFirst({
+      where: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
+    });
+    if (existingReplay) {
+      if (existingReplay.tableSessionId !== session.id || existingReplay.method !== input.method) {
+        throw new AppError(
+          409,
+          'IDEMPOTENCY_CONFLICT',
+          'This Idempotency-Key was already used for a different payment.',
+        );
+      }
+      const payState = await loadPaymentsAndRefundSum(tx, auth.activeCafeId, {
+        tableSessionId: session.id,
+      });
+      const existingInv = session.invoices[0] ?? null;
+      return {
+        statusCode: 200 as const,
+        data: {
+          tableSessionId: session.id,
+          paymentStatus: session.paymentStatus,
+          paidPaise: payState.paidSumPaise,
+          remainingPaise: Math.max(
+            0,
+            totals.totalPaise - payState.paidSumPaise - payState.waivedSumPaise,
+          ),
+          totalPaise: totals.totalPaise,
+          payment: serializePayment(existingReplay),
+          invoice: existingInv ? serializeInvoice(existingInv) : null,
+          completedOrderIds: [] as string[],
+          replayed: true,
+        },
+      };
+    }
+
+    if (
+      totals.activeOrders.some(
+        (o) => o.orderStatus === 'PENDING_ACK' || o.orderStatus === 'PENDING_ACCEPTANCE',
+      )
+    ) {
+      throw new AppError(
+        409,
+        'ORDER_NOT_ACCEPTED',
+        'Accept all orders in this table session before settling.',
+      );
+    }
+
+    const payState = await loadPaymentsAndRefundSum(tx, auth.activeCafeId, {
+      tableSessionId: session.id,
+    });
+    const remainingBefore = Math.max(
+      0,
+      totals.totalPaise - payState.paidSumPaise - payState.waivedSumPaise,
+    );
+    if (remainingBefore === 0) {
+      throw new AppError(409, 'ALREADY_SETTLED', 'This table session has already been settled.');
+    }
+
+    const chargePaise = input.amountPaise ?? remainingBefore;
+    if (payState.paidSumPaise + payState.pendingSumPaise + payState.waivedSumPaise + chargePaise > totals.totalPaise) {
+      throw new AppError(
+        409,
+        'OVERPAYMENT_NOT_ALLOWED',
+        'Payment amount would exceed the table session total.',
+      );
+    }
+
+    const now = new Date();
+    const payment = await tx.payment.create({
+      data: {
+        cafeId: auth.activeCafeId,
+        orderId: null,
+        tableSessionId: session.id,
+        method: input.method,
+        status: 'PAID',
+        amountPaise: chargePaise,
+        idempotencyKey: input.idempotencyKey,
+        upiReference: input.upiReference?.trim() || null,
+        verifiedByUserId: auth.userId,
+        verifiedAt: now,
+      },
+    });
+
+    const nextPaymentStatus = derivePaymentStatus({
+      targetTotalPaise: totals.totalPaise,
+      isTerminalVoid: false,
+      payments: [...payState.payments, payment],
+      refundedSumPaise: payState.refundedSumPaise,
+    });
+    const newPaid = payState.paidSumPaise + chargePaise;
+    const remainingAfter = Math.max(0, totals.totalPaise - newPaid - payState.waivedSumPaise);
+
+    let invoice = session.invoices[0] ?? null;
+    if (!invoice && nextPaymentStatus === 'PAID') {
+      const cafe = await tx.cafe.findUniqueOrThrow({
+        where: { id: auth.activeCafeId },
+        select: { invoiceCafeCode: true, gstin: true, timezone: true },
+      });
+      const device = await resolveBillingDevice(tx, auth.activeCafeId, input.deviceId, null);
+      const fy = getIndianFinancialYear(now, cafe.timezone);
+      const alloc = await allocateNextInvoiceNumberInTx(tx, {
+        cafeId: auth.activeCafeId,
+        invoiceCafeCode: cafe.invoiceCafeCode,
+        deviceId: device.id,
+        deviceCode: device.deviceCode,
+        financialYear: fy,
+      });
+      invoice = await tx.invoice.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          orderId: null,
+          tableSessionId: session.id,
+          invoiceSeriesId: alloc.invoiceSeriesId,
+          deviceId: device.id,
+          gstin: cafe.gstin,
+          financialYear: fy,
+          sequenceNumber: alloc.sequenceNumber,
+          invoiceNumber: alloc.invoiceNumber,
+          taxableAmountPaise: totals.taxableAmountPaise,
+          discountPaise: totals.discountPaise,
+          cgstPaise: totals.cgstPaise,
+          sgstPaise: totals.sgstPaise,
+          totalPaise: totals.totalPaise,
+          issuedAt: now,
+        },
+      });
+    }
+
+    await tx.tableSession.update({
+      where: { id: session.id },
+      data: { paymentStatus: nextPaymentStatus, lastActivityAt: now },
+    });
+    await tx.order.updateMany({
+      where: {
+        cafeId: auth.activeCafeId,
+        tableSessionId: session.id,
+        orderStatus: { notIn: [...ACTIVE_ORDER_EXCLUDE] },
+      },
+      data: { paymentStatus: nextPaymentStatus },
+    });
+
+    const completedOrderIds: string[] = [];
+    if (nextPaymentStatus === 'PAID') {
+      const readyOrders = totals.activeOrders.filter((o) => o.orderStatus === 'READY');
+      for (const ro of readyOrders) {
+        await tx.order.update({
+          where: { id: ro.id },
+          data: { orderStatus: 'COMPLETED', completedAt: now },
+        });
+        await tx.orderStatusEvent.create({
+          data: {
+            cafeId: auth.activeCafeId,
+            orderId: ro.id,
+            fromStatus: 'READY',
+            toStatus: 'COMPLETED',
+            actorType: 'staff',
+            actorUserId: auth.userId,
+            reason: 'SESSION_SETTLED_AT_COUNTER',
+          },
+        });
+        completedOrderIds.push(ro.id);
+      }
+    }
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'table_session.settled',
+      entityType: 'table_session',
+      entityId: session.id,
+      metadata: {
+        method: input.method,
+        amountPaise: chargePaise,
+        paymentStatus: nextPaymentStatus,
+        invoiceNumber: invoice?.invoiceNumber ?? null,
+        completedCount: completedOrderIds.length,
+      },
+    });
+
+    return {
+      statusCode: 201 as const,
+      data: {
+        tableSessionId: session.id,
+        paymentStatus: nextPaymentStatus,
+        paidPaise: newPaid,
+        remainingPaise: remainingAfter,
+        totalPaise: totals.totalPaise,
+        payment: serializePayment(payment),
+        invoice: invoice ? serializeInvoice(invoice) : null,
+        completedOrderIds,
+        replayed: false,
+      },
+    };
+  });
+}
+
+export async function prepareOrderPrint(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  orderId: string,
+  input: { type: 'RECEIPT' | 'KOT'; paperWidthMm: 58 | 80 },
+) {
+  return prisma.$transaction(async (tx) => {
+    const order = await tx.order.findFirst({
+      where: { id: orderId, cafeId: auth.activeCafeId },
+      include: {
+        items: { include: { modifiers: true } },
+        table: { select: { tableLabel: true } },
+        customer: { select: { displayName: true } },
+        invoices: { take: 1 },
+        payments: { where: { status: { in: ['PAID', 'WAIVED'] } }, orderBy: { createdAt: 'asc' } },
+      },
+    });
+    if (!order) {
+      throw new AppError(404, 'NOT_FOUND', 'Order not found.');
+    }
+
+    const cafe = await tx.cafe.findUniqueOrThrow({
+      where: { id: auth.activeCafeId },
+      select: { name: true, address: true, phone: true, gstin: true, settings: true },
+    });
+
+    const firstAction = input.type === 'KOT' ? 'print.kot_printed' : 'print.receipt_printed';
+    const reprintAction = input.type === 'KOT' ? 'print.kot_reprinted' : 'print.receipt_reprinted';
+
+    const priorPrint = await tx.auditLog.findFirst({
+      where: {
+        cafeId: auth.activeCafeId,
+        entityType: 'order',
+        entityId: order.id,
+        action: { in: [firstAction, reprintAction] },
+      },
+      select: { id: true },
+    });
+    const isDuplicate = Boolean(priorPrint);
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: isDuplicate ? reprintAction : firstAction,
+      entityType: 'order',
+      entityId: order.id,
+      metadata: { paperWidthMm: input.paperWidthMm, isDuplicate, type: input.type },
+    });
+
+    const taxConfirmed = Boolean(cafe.settings?.taxEnabled && cafe.gstin);
+    const inv = order.invoices[0] ?? null;
+    const cgstPaise = order.items.reduce((sum, i) => sum + i.cgstPaiseSnapshot, 0);
+    const sgstPaise = order.items.reduce((sum, i) => sum + i.sgstPaiseSnapshot, 0);
+
+    return {
+      target: 'ORDER' as const,
+      type: input.type,
+      paperWidthMm: input.paperWidthMm,
+      isDuplicate,
+      billNotice: taxConfirmed ? 'TAX INVOICE' : 'TEST BILL - NOT A TAX INVOICE',
+      cafe: { name: cafe.name, address: cafe.address, phone: cafe.phone, gstin: cafe.gstin },
+      orderNumber: order.orderNumber,
+      channel: order.channel,
+      tableLabel: order.table?.tableLabel ?? null,
+      customerName: order.customer?.displayName ?? null,
+      customerNote: order.customerNote,
+      invoiceNumber: inv?.invoiceNumber ?? null,
+      issuedAt: (inv?.issuedAt ?? order.createdAt).toISOString(),
+      paymentStatus: order.paymentStatus,
+      subtotalPaise: order.subtotalPaise,
+      discountPaise: order.discountPaise,
+      deliveryFeePaise: order.deliveryFeePaise,
+      cgstPaise,
+      sgstPaise,
+      taxTotalPaise: order.taxTotalPaise,
+      totalPaise: order.totalPaise,
+      payments: order.payments.map((p) => ({
+        method: p.method,
+        status: p.status,
+        amountPaise: p.amountPaise,
+      })),
+      items: order.items.map((it) => ({
+        name: it.itemNameSnapshot,
+        quantity: it.quantity,
+        unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
+        lineTotalPaise: it.lineTotalPaise,
+        itemNote: it.itemNote,
+        modifiers: it.modifiers.map((m) => ({
+          groupName: m.groupNameSnapshot,
+          optionName: m.optionNameSnapshot,
+          priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+        })),
+      })),
+      printedAt: new Date().toISOString(),
+    };
+  });
+}
+
+export async function prepareTableSessionPrint(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  sessionId: string,
+  input: { paperWidthMm: 58 | 80 },
+) {
+  return prisma.$transaction(async (tx) => {
+    const session = await tx.tableSession.findFirst({
+      where: { id: sessionId, cafeId: auth.activeCafeId },
+      include: {
+        table: { select: { tableLabel: true } },
+        orders: {
+          include: { items: { include: { modifiers: true } } },
+          orderBy: { createdAt: 'asc' },
+        },
+        payments: { where: { status: { in: ['PAID', 'WAIVED'] } }, orderBy: { createdAt: 'asc' } },
+        invoices: { take: 1 },
+      },
+    });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Table session not found.');
+    }
+
+    const cafe = await tx.cafe.findUniqueOrThrow({
+      where: { id: auth.activeCafeId },
+      select: { name: true, address: true, phone: true, gstin: true, settings: true },
+    });
+
+    const priorPrint = await tx.auditLog.findFirst({
+      where: {
+        cafeId: auth.activeCafeId,
+        entityType: 'table_session',
+        entityId: session.id,
+        action: { in: ['print.receipt_printed', 'print.receipt_reprinted'] },
+      },
+      select: { id: true },
+    });
+    const isDuplicate = Boolean(priorPrint);
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: isDuplicate ? 'print.receipt_reprinted' : 'print.receipt_printed',
+      entityType: 'table_session',
+      entityId: session.id,
+      metadata: { paperWidthMm: input.paperWidthMm, isDuplicate, type: 'RECEIPT' },
+    });
+
+    const activeOrders = session.orders.filter(
+      (o) => !(ACTIVE_ORDER_EXCLUDE as readonly string[]).includes(o.orderStatus),
+    );
+    const totals = computeTableSessionTotals({
+      discountType: session.discountType,
+      discountValue: session.discountValue,
+      orders: activeOrders,
+    });
+    const taxConfirmed = Boolean(cafe.settings?.taxEnabled && cafe.gstin);
+    const inv = session.invoices[0] ?? null;
+
+    return {
+      target: 'TABLE_SESSION' as const,
+      type: 'RECEIPT' as const,
+      paperWidthMm: input.paperWidthMm,
+      isDuplicate,
+      billNotice: taxConfirmed ? 'TAX INVOICE' : 'TEST BILL - NOT A TAX INVOICE',
+      cafe: { name: cafe.name, address: cafe.address, phone: cafe.phone, gstin: cafe.gstin },
+      orderNumber: activeOrders.map((o) => o.orderNumber).join(', '),
+      channel: 'TABLE_QR' as const,
+      tableLabel: session.table.tableLabel,
+      customerName: null,
+      customerNote: null,
+      invoiceNumber: inv?.invoiceNumber ?? null,
+      issuedAt: (inv?.issuedAt ?? session.openedAt).toISOString(),
+      paymentStatus: session.paymentStatus,
+      subtotalPaise: totals.subtotalPaise,
+      discountPaise: totals.discountPaise,
+      deliveryFeePaise: 0,
+      cgstPaise: totals.cgstPaise,
+      sgstPaise: totals.sgstPaise,
+      taxTotalPaise: totals.taxTotalPaise,
+      totalPaise: totals.totalPaise,
+      payments: session.payments.map((p) => ({
+        method: p.method,
+        status: p.status,
+        amountPaise: p.amountPaise,
+      })),
+      items: activeOrders.flatMap((o) =>
+        o.items.map((it) => ({
+          name: it.itemNameSnapshot,
+          quantity: it.quantity,
+          unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
+          lineTotalPaise: it.lineTotalPaise,
+          itemNote: it.itemNote,
+          modifiers: it.modifiers.map((m) => ({
+            groupName: m.groupNameSnapshot,
+            optionName: m.optionNameSnapshot,
+            priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+          })),
+        })),
+      ),
+      printedAt: new Date().toISOString(),
+    };
+  });
+}
+
+export async function getTablesOverview(prisma: PrismaClient, auth: StaffAuthContext) {
+  const [tables, allSessions] = await Promise.all([
+    prisma.cafeTable.findMany({
+      where: { cafeId: auth.activeCafeId, isActive: true },
+      select: { id: true, tableLabel: true },
+    }),
+    listTableSessions(prisma, auth, { unpaidOnly: false }),
+  ]);
+
+  tables.sort((a, b) => a.tableLabel.localeCompare(b.tableLabel, undefined, { numeric: true }));
+
+  const sessionsByTable = new Map<string, typeof allSessions>();
+  for (const s of allSessions) {
+    const arr = sessionsByTable.get(s.tableId) ?? [];
+    arr.push(s);
+    sessionsByTable.set(s.tableId, arr);
+  }
+
+  return tables.map((t) => {
+    const rows = sessionsByTable.get(t.id) ?? [];
+    const activeSession = rows.find((s) => s.closedAt === null) ?? null;
+    const unpaidSessions = rows.filter((s) =>
+      UNPAID_TABLE_STATUSES.includes(s.paymentStatus) && s.orderCount > 0,
+    );
+    const hasRunningOrder = Boolean(
+      activeSession &&
+        activeSession.orders.some((o) =>
+          (KITCHEN_RUNNING_STATUSES as readonly string[]).includes(o.orderStatus),
+        ),
+    );
+    const state: 'FREE' | 'RUNNING' | 'UNPAID' = hasRunningOrder
+      ? 'RUNNING'
+      : unpaidSessions.length > 0
+        ? 'UNPAID'
+        : 'FREE';
+    const totalUnpaidPaise = unpaidSessions.reduce((sum, s) => sum + s.remainingPaise, 0);
+
+    return {
+      id: t.id,
+      tableLabel: t.tableLabel,
+      state,
+      totalUnpaidPaise,
+      activeSession,
+      unpaidSessions,
+    };
+  });
+}
