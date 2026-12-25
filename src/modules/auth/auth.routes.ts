@@ -12,8 +12,10 @@ import {
   inviteCafeMember,
   issueStaffPasswordResetToken,
   listCafeMembers,
+  listPendingInvitations,
   loginStaff,
   logoutStaff,
+  respondToInvitation,
   switchStaffCafe,
   updateCafeMember,
   type AuthConfig,
@@ -73,6 +75,29 @@ export async function registerAuthRoutes(
 ) {
   const cookieName = getStaffCookieName(deps.cookieSecure);
 
+  // Per-IP ceiling across all accounts on login (high enough for a busy cafe, blocks password spraying).
+  const loginIpMax = deps.authConfig.loginIpMaxPerMin ?? 60;
+  const loginIpBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  async function enforceLoginIpCeiling(req: FastifyRequest, _reply: FastifyReply) {
+    const now = Date.now();
+    const existing = loginIpBuckets.get(req.ip);
+    if (!existing || existing.resetAt <= now) {
+      // Opportunistically prune expired buckets if map grows.
+      if (loginIpBuckets.size > 1024) {
+        for (const [k, v] of loginIpBuckets) {
+          if (v.resetAt <= now) loginIpBuckets.delete(k);
+        }
+      }
+      loginIpBuckets.set(req.ip, { count: 1, resetAt: now + 60_000 });
+      return;
+    }
+    existing.count += 1;
+    if (existing.count > loginIpMax) {
+      throw new AppError(429, 'RATE_LIMITED', 'Too many login attempts from this address. Please try again shortly.');
+    }
+  }
+
   async function requireStaffAuth(req: FastifyRequest, _reply: FastifyReply) {
     const rawCookie = req.cookies[cookieName];
     if (!rawCookie) {
@@ -88,6 +113,7 @@ export async function registerAuthRoutes(
   app.post(
     '/api/v1/auth/staff/login',
     {
+      preValidation: [enforceLoginIpCeiling],
       config: {
         rateLimit: {
           hook: 'preValidation', // req.body must be parsed so keyGenerator can read identifier!
@@ -173,6 +199,51 @@ export async function registerAuthRoutes(
       const switched = await switchStaffCafe(deps.prisma, req.staffAuth!, parsed.data.cafeId);
       return reply.code(200).send({
         data: switched,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  // Pending invitations for the signed-in staff user (existing accounts invited by another cafe)
+  app.get(
+    '/api/v1/auth/staff/invitations',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const invitations = await listPendingInvitations(deps.prisma, req.staffAuth!.userId);
+      return reply.code(200).send({
+        data: { invitations },
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/auth/staff/invitations/:id/accept',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid invitation id.');
+      }
+      const result = await respondToInvitation(deps.prisma, req.staffAuth!, params.data.id, 'ACCEPT');
+      return reply.code(200).send({
+        data: result,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/auth/staff/invitations/:id/decline',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid invitation id.');
+      }
+      const result = await respondToInvitation(deps.prisma, req.staffAuth!, params.data.id, 'DECLINE');
+      return reply.code(200).send({
+        data: result,
         meta: { requestId: req.id },
       });
     },

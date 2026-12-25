@@ -472,7 +472,7 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
       // Reactivate for downstream tests
       await prisma.cafeMembership.update({
         where: { id: baristaAMembershipId },
-        data: { role: 'BARISTA_STAFF', isActive: true, revokedAt: null },
+        data: { role: 'BARISTA_STAFF', status: 'ACTIVE', isActive: true, revokedAt: null },
       });
     } finally {
       await app.close();
@@ -674,10 +674,10 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
       ).rejects.toThrow(/permission denied/i);
     } finally {
       await adminPrisma.auditLog.deleteMany({ where: { cafeId: cafeAId, action: 'test.immutable_check' } });
-      await adminPrisma.$executeRawUnsafe(`REVOKE ALL ON TABLE audit_logs FROM "${tempRole}";`).catch(() => {});
-      await adminPrisma.$executeRawUnsafe(`REVOKE ALL ON SEQUENCE audit_logs_id_seq FROM "${tempRole}";`).catch(() => {});
-      await adminPrisma.$executeRawUnsafe(`REVOKE USAGE ON SCHEMA public FROM "${tempRole}";`).catch(() => {});
-      await adminPrisma.$executeRawUnsafe(`DROP ROLE IF EXISTS "${tempRole}";`).catch(() => {});
+      await adminPrisma.$executeRawUnsafe(`REVOKE ALL ON TABLE audit_logs FROM "${tempRole}";`).catch(() => { });
+      await adminPrisma.$executeRawUnsafe(`REVOKE ALL ON SEQUENCE audit_logs_id_seq FROM "${tempRole}";`).catch(() => { });
+      await adminPrisma.$executeRawUnsafe(`REVOKE USAGE ON SCHEMA public FROM "${tempRole}";`).catch(() => { });
+      await adminPrisma.$executeRawUnsafe(`DROP ROLE IF EXISTS "${tempRole}";`).catch(() => { });
     }
   });
 
@@ -710,12 +710,6 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
       for (const secret of [ownerAPassword, sessionCookie, resetToken, newPass, 'zip_staff=']) {
         expect(rawLogs).not.toContain(secret);
       }
-
-      // Restore managerA password for subsequent tests
-      await prisma.user.update({
-        where: { id: managerAUserId },
-        data: { passwordHash: await hashPassword(managerAPassword) },
-      });
     } finally {
       await app.close();
     }

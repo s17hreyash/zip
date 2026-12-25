@@ -31,7 +31,6 @@ export interface UpdateCafeSettingsInput {
   taxEnabled?: boolean;
   taxPricingMode?: TaxPricingMode;
   defaultGstBps?: number;
-  invoiceNumberPattern?: string;
   offlineHeartbeatTimeoutSec?: number;
   deviceAckTimeoutSec?: number;
   deliveryAcceptTimeoutSec?: number;
@@ -240,6 +239,48 @@ export async function createTable(
       isActive: table.isActive,
       qrToken: rawQrToken,
     };
+  });
+}
+
+export async function updateTable(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  tableId: string,
+  input: { tableLabel?: string; isActive?: boolean },
+) {
+  const existing = await prisma.cafeTable.findFirst({
+    where: { id: tableId, cafeId: auth.activeCafeId },
+  });
+  if (!existing) {
+    throw new AppError(404, 'NOT_FOUND', 'Table not found.');
+  }
+  if (input.tableLabel !== undefined && input.tableLabel !== existing.tableLabel) {
+    const dup = await prisma.cafeTable.findUnique({
+      where: { cafeId_tableLabel: { cafeId: auth.activeCafeId, tableLabel: input.tableLabel } },
+    });
+    if (dup) {
+      throw new AppError(409, 'DUPLICATE_TABLE_LABEL', 'A table with that label already exists.');
+    }
+  }
+  return prisma.$transaction(async (tx) => {
+    const updated = await tx.cafeTable.update({
+      where: { id: existing.id },
+      data: input,
+      select: { id: true, cafeId: true, tableLabel: true, isActive: true },
+    });
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'table.updated',
+      entityType: 'cafe_table',
+      entityId: existing.id,
+      metadata: {
+        before: { tableLabel: existing.tableLabel, isActive: existing.isActive },
+        after: { tableLabel: updated.tableLabel, isActive: updated.isActive },
+      },
+    });
+    return updated;
   });
 }
 

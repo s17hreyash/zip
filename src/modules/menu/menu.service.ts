@@ -15,6 +15,13 @@ export async function createCategory(
   auth: StaffAuthContext,
   input: { name: string; sortOrder?: number; isActive?: boolean },
 ) {
+  const dup = await prisma.menuCategory.findFirst({
+    where: { cafeId: auth.activeCafeId, name: { equals: input.name, mode: 'insensitive' } },
+    select: { id: true },
+  });
+  if (dup) {
+    throw new AppError(409, 'DUPLICATE_CATEGORY_NAME', 'A category with that name already exists.');
+  }
   return prisma.menuCategory.create({
     data: {
       cafeId: auth.activeCafeId,
@@ -36,6 +43,19 @@ export async function updateCategory(
   });
   if (!existing) {
     throw new AppError(404, 'NOT_FOUND', 'Category not found.');
+  }
+  if (input.name !== undefined && input.name.toLowerCase() !== existing.name.toLowerCase()) {
+    const dup = await prisma.menuCategory.findFirst({
+      where: {
+        cafeId: auth.activeCafeId,
+        id: { not: existing.id },
+        name: { equals: input.name, mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (dup) {
+      throw new AppError(409, 'DUPLICATE_CATEGORY_NAME', 'A category with that name already exists.');
+    }
   }
   return prisma.menuCategory.update({ where: { id: existing.id }, data: input });
 }
@@ -222,13 +242,27 @@ export async function createModifierGroup(
     options?: Array<{ name: string; priceDeltaPaise: number }>;
   },
 ) {
+  const minSelect = input.minSelect ?? 0;
+  const maxSelect = input.maxSelect ?? 1;
+  if (minSelect > maxSelect) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'minSelect cannot exceed maxSelect.');
+  }
+
+  const dup = await prisma.modifierGroup.findFirst({
+    where: { cafeId: auth.activeCafeId, isArchived: false, name: { equals: input.name, mode: 'insensitive' } },
+    select: { id: true },
+  });
+  if (dup) {
+    throw new AppError(409, 'DUPLICATE_MODIFIER_GROUP', 'A modifier group with that name already exists.');
+  }
+
   return prisma.$transaction(async (tx) => {
     const group = await tx.modifierGroup.create({
       data: {
         cafeId: auth.activeCafeId,
         name: input.name,
-        minSelect: input.minSelect ?? 0,
-        maxSelect: input.maxSelect ?? 1,
+        minSelect,
+        maxSelect,
       },
     });
     if (input.options && input.options.length > 0) {
@@ -248,6 +282,175 @@ export async function createModifierGroup(
       include: { options: true },
     });
   });
+}
+
+export async function updateModifierGroup(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  groupId: string,
+  input: { name?: string; minSelect?: number; maxSelect?: number; isArchived?: boolean },
+) {
+  const existing = await prisma.modifierGroup.findFirst({
+    where: { id: groupId, cafeId: auth.activeCafeId },
+  });
+  if (!existing) {
+    throw new AppError(404, 'NOT_FOUND', 'Modifier group not found.');
+  }
+
+  const nextMin = input.minSelect ?? existing.minSelect;
+  const nextMax = input.maxSelect ?? existing.maxSelect;
+  if (nextMin > nextMax) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'minSelect cannot exceed maxSelect.');
+  }
+
+  if (input.name !== undefined && input.name.toLowerCase() !== existing.name.toLowerCase()) {
+    const dup = await prisma.modifierGroup.findFirst({
+      where: {
+        cafeId: auth.activeCafeId,
+        id: { not: existing.id },
+        isArchived: false,
+        name: { equals: input.name, mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (dup) {
+      throw new AppError(409, 'DUPLICATE_MODIFIER_GROUP', 'A modifier group with that name already exists.');
+    }
+  }
+
+  return prisma.modifierGroup.update({
+    where: { id: existing.id },
+    data: input,
+    include: { options: { where: { isArchived: false } } },
+  });
+}
+
+export async function createModifierOption(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  groupId: string,
+  input: { name: string; priceDeltaPaise: number; isAvailable?: boolean },
+) {
+  const group = await prisma.modifierGroup.findFirst({
+    where: { id: groupId, cafeId: auth.activeCafeId },
+  });
+  if (!group) {
+    throw new AppError(404, 'NOT_FOUND', 'Modifier group not found.');
+  }
+
+  const dup = await prisma.modifierOption.findFirst({
+    where: {
+      cafeId: auth.activeCafeId,
+      groupId: group.id,
+      isArchived: false,
+      name: { equals: input.name, mode: 'insensitive' },
+    },
+    select: { id: true },
+  });
+  if (dup) {
+    throw new AppError(409, 'DUPLICATE_MODIFIER_OPTION', 'An option with that name already exists in this group.');
+  }
+
+  return prisma.modifierOption.create({
+    data: {
+      cafeId: auth.activeCafeId,
+      groupId: group.id,
+      name: input.name,
+      priceDeltaPaise: input.priceDeltaPaise,
+      isAvailable: input.isAvailable ?? true,
+    },
+  });
+}
+
+export async function updateModifierOption(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  optionId: string,
+  input: { name?: string; priceDeltaPaise?: number; isAvailable?: boolean; isArchived?: boolean },
+) {
+  const existing = await prisma.modifierOption.findFirst({
+    where: { id: optionId, cafeId: auth.activeCafeId },
+  });
+  if (!existing) {
+    throw new AppError(404, 'NOT_FOUND', 'Modifier option not found.');
+  }
+
+  if (input.name !== undefined && input.name.toLowerCase() !== existing.name.toLowerCase()) {
+    const dup = await prisma.modifierOption.findFirst({
+      where: {
+        cafeId: auth.activeCafeId,
+        groupId: existing.groupId,
+        id: { not: existing.id },
+        isArchived: false,
+        name: { equals: input.name, mode: 'insensitive' },
+      },
+      select: { id: true },
+    });
+    if (dup) {
+      throw new AppError(409, 'DUPLICATE_MODIFIER_OPTION', 'An option with that name already exists in this group.');
+    }
+  }
+
+  return prisma.modifierOption.update({
+    where: { id: existing.id },
+    data: input,
+  });
+}
+
+export async function attachModifierGroupToItem(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  itemId: string,
+  modifierGroupId: string,
+  sortOrder = 0,
+) {
+  const [item, group] = await Promise.all([
+    prisma.menuItem.findFirst({ where: { id: itemId, cafeId: auth.activeCafeId } }),
+    prisma.modifierGroup.findFirst({ where: { id: modifierGroupId, cafeId: auth.activeCafeId } }),
+  ]);
+  if (!item || !group) {
+    throw new AppError(404, 'NOT_FOUND', 'Menu item or modifier group not found.');
+  }
+
+  return prisma.menuItemModifierGroup.upsert({
+    where: {
+      cafeId_menuItemId_modifierGroupId: {
+        cafeId: auth.activeCafeId,
+        menuItemId: item.id,
+        modifierGroupId: group.id,
+      },
+    },
+    update: { sortOrder },
+    create: {
+      cafeId: auth.activeCafeId,
+      menuItemId: item.id,
+      modifierGroupId: group.id,
+      sortOrder,
+    },
+  });
+}
+
+export async function detachModifierGroupFromItem(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  itemId: string,
+  modifierGroupId: string,
+) {
+  const item = await prisma.menuItem.findFirst({ where: { id: itemId, cafeId: auth.activeCafeId } });
+  if (!item) {
+    throw new AppError(404, 'NOT_FOUND', 'Menu item not found.');
+  }
+  const deleted = await prisma.menuItemModifierGroup.deleteMany({
+    where: {
+      cafeId: auth.activeCafeId,
+      menuItemId: item.id,
+      modifierGroupId,
+    },
+  });
+  if (deleted.count === 0) {
+    throw new AppError(404, 'NOT_FOUND', 'Modifier group link not found on this item.');
+  }
+  return { detached: true };
 }
 
 export async function publishMenuVersion(prisma: PrismaClient, auth: StaffAuthContext) {

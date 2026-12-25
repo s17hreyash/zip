@@ -7,9 +7,12 @@ import { AppError } from '../../shared/types.js';
 import { buildRequireStaffAuth } from '../auth/middleware.js';
 import { requirePermission } from '../auth/rbac.js';
 import {
+  attachModifierGroupToItem,
   createCategory,
   createMenuItem,
   createModifierGroup,
+  createModifierOption,
+  detachModifierGroupFromItem,
   getLatestMenuSnapshot,
   getPublicCafeMenu,
   getPublicTableMenu,
@@ -20,6 +23,8 @@ import {
   toggleMenuItemAvailability,
   updateCategory,
   updateMenuItem,
+  updateModifierGroup,
+  updateModifierOption,
 } from './menu.service.js';
 
 const categorySchema = z
@@ -82,6 +87,47 @@ const modifierGroupSchema = z
       )
       .max(50)
       .optional(),
+  })
+  .strict()
+  .refine(
+    (g) => (g.minSelect ?? 0) <= (g.maxSelect ?? 1),
+    'minSelect cannot exceed maxSelect.',
+  );
+
+const updateModifierGroupSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    minSelect: z.number().int().min(0).max(10).optional(),
+    maxSelect: z.number().int().min(1).max(20).optional(),
+    isArchived: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (g) => g.minSelect === undefined || g.maxSelect === undefined || g.minSelect <= g.maxSelect,
+    'minSelect cannot exceed maxSelect.',
+  );
+
+const createModifierOptionSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80),
+    priceDeltaPaise: z.number().int().min(0),
+    isAvailable: z.boolean().optional(),
+  })
+  .strict();
+
+const updateModifierOptionSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    priceDeltaPaise: z.number().int().min(0).optional(),
+    isAvailable: z.boolean().optional(),
+    isArchived: z.boolean().optional(),
+  })
+  .strict();
+
+const attachModifierGroupSchema = z
+  .object({
+    modifierGroupId: z.string().uuid(),
+    sortOrder: z.number().int().min(0).optional(),
   })
   .strict();
 
@@ -243,6 +289,91 @@ export async function registerMenuRoutes(
       const clean = stripUndefined(parsed.data) as Parameters<typeof createModifierGroup>[2];
       const group = await createModifierGroup(deps.prisma, req.staffAuth!, clean);
       return reply.code(201).send({ data: group, meta: { requestId: req.id } });
+    },
+  );
+
+  app.patch(
+    '/api/v1/staff/menu/modifier-groups/:id',
+    { preHandler: [requireStaffAuth, requirePermission('menu.manage')] },
+    async (req, reply) => {
+      const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      const parsed = updateModifierGroupSchema.safeParse(req.body);
+      if (!params.success || !parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid modifier group update payload.');
+      }
+      const clean = stripUndefined(parsed.data) as Parameters<typeof updateModifierGroup>[3];
+      const group = await updateModifierGroup(deps.prisma, req.staffAuth!, params.data.id, clean);
+      return reply.code(200).send({ data: group, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/menu/modifier-groups/:id/options',
+    { preHandler: [requireStaffAuth, requirePermission('menu.manage')] },
+    async (req, reply) => {
+      const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      const parsed = createModifierOptionSchema.safeParse(req.body);
+      if (!params.success || !parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid modifier option payload.');
+      }
+      const clean = stripUndefined(parsed.data) as Parameters<typeof createModifierOption>[3];
+      const option = await createModifierOption(deps.prisma, req.staffAuth!, params.data.id, clean);
+      return reply.code(201).send({ data: option, meta: { requestId: req.id } });
+    },
+  );
+
+  app.patch(
+    '/api/v1/staff/menu/modifier-options/:id',
+    { preHandler: [requireStaffAuth, requirePermission('menu.manage')] },
+    async (req, reply) => {
+      const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      const parsed = updateModifierOptionSchema.safeParse(req.body);
+      if (!params.success || !parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid modifier option update payload.');
+      }
+      const clean = stripUndefined(parsed.data) as Parameters<typeof updateModifierOption>[3];
+      const option = await updateModifierOption(deps.prisma, req.staffAuth!, params.data.id, clean);
+      return reply.code(200).send({ data: option, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/menu/items/:id/modifier-groups',
+    { preHandler: [requireStaffAuth, requirePermission('menu.manage')] },
+    async (req, reply) => {
+      const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      const parsed = attachModifierGroupSchema.safeParse(req.body);
+      if (!params.success || !parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid modifier group link payload.');
+      }
+      const link = await attachModifierGroupToItem(
+        deps.prisma,
+        req.staffAuth!,
+        params.data.id,
+        parsed.data.modifierGroupId,
+        parsed.data.sortOrder,
+      );
+      return reply.code(201).send({ data: link, meta: { requestId: req.id } });
+    },
+  );
+
+  app.delete(
+    '/api/v1/staff/menu/items/:id/modifier-groups/:groupId',
+    { preHandler: [requireStaffAuth, requirePermission('menu.manage')] },
+    async (req, reply) => {
+      const params = z
+        .object({ id: z.string().uuid(), groupId: z.string().uuid() })
+        .safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid item or modifier group id.');
+      }
+      const result = await detachModifierGroupFromItem(
+        deps.prisma,
+        req.staffAuth!,
+        params.data.id,
+        params.data.groupId,
+      );
+      return reply.code(200).send({ data: result, meta: { requestId: req.id } });
     },
   );
 

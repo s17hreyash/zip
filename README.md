@@ -55,7 +55,11 @@ npm run prisma:migrate:deploy
 $env:DATABASE_URL="postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5432/zip_test?schema=public"
 npm run prisma:migrate:deploy
 
-# 6. Typecheck, build, and run ALL M0 acceptance tests
+# 5b. Create/update the least-privilege runtime DB role (safe on empty DB, repeatable after migrations)
+psql -v ON_ERROR_STOP=1 -v app_password="YOUR_STRONG_APP_PASSWORD" -d "postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5432/zip_dev" -f prisma/sql/setup_app_role.sql
+psql -v ON_ERROR_STOP=1 -v app_password="YOUR_STRONG_APP_PASSWORD" -d "postgresql://postgres:YOUR_PASSWORD@127.0.0.1:5432/zip_test" -f prisma/sql/setup_app_role.sql
+
+# 6. Typecheck, build, and run ALL tests
 npm run typecheck
 npm run build
 npm test

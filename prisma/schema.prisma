@@ -20,6 +20,15 @@ enum StaffRole {
   @@map("staff_role")
 }
 
+enum MembershipStatus {
+  PENDING
+  ACTIVE
+  DECLINED
+  REVOKED
+
+  @@map("membership_status")
+}
+
 enum CafeOnlineStatus {
   ONLINE
   OFFLINE
@@ -368,19 +377,22 @@ model User {
 }
 
 model CafeMembership {
-  id                         String    @id @default(uuid()) @db.Uuid
-  cafeId                     String    @map("cafe_id") @db.Uuid
-  userId                     String    @map("user_id") @db.Uuid
+  id                         String           @id @default(uuid()) @db.Uuid
+  cafeId                     String           @map("cafe_id") @db.Uuid
+  userId                     String           @map("user_id") @db.Uuid
   role                       StaffRole
-  permissionsJson            Json      @default("{}") @map("permissions_json")
-  offlinePinEnabled          Boolean   @default(false) @map("offline_pin_enabled")
-  offlinePinHash             String?   @map("offline_pin_hash")
-  pinVersion                 Int       @default(1) @map("pin_version")
-  pinLockedOfflineUntilReset Boolean   @default(false) @map("pin_locked_offline_until_reset")
-  isActive                   Boolean   @default(true) @map("is_active")
-  revokedAt                  DateTime? @map("revoked_at") @db.Timestamptz(6)
-  createdAt                  DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
-  updatedAt                  DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
+  status                     MembershipStatus @default(ACTIVE)
+  invitedByUserId            String?          @map("invited_by_user_id") @db.Uuid
+  acceptedAt                 DateTime?        @map("accepted_at") @db.Timestamptz(6)
+  permissionsJson            Json             @default("{}") @map("permissions_json")
+  offlinePinEnabled          Boolean          @default(false) @map("offline_pin_enabled")
+  offlinePinHash             String?          @map("offline_pin_hash")
+  pinVersion                 Int              @default(1) @map("pin_version")
+  pinLockedOfflineUntilReset Boolean          @default(false) @map("pin_locked_offline_until_reset")
+  isActive                   Boolean          @default(true) @map("is_active")
+  revokedAt                  DateTime?        @map("revoked_at") @db.Timestamptz(6)
+  createdAt                  DateTime         @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt                  DateTime         @updatedAt @map("updated_at") @db.Timestamptz(6)
 
   cafe Cafe @relation(fields: [cafeId], references: [id])
   user User @relation(fields: [userId], references: [id])

@@ -21,6 +21,7 @@ import {
   updateCafeSettings,
   updateCafeUpi,
   updatePrinter,
+  updateTable,
   type UpdateCafeSettingsInput,
 } from './cafes.service.js';
 
@@ -32,7 +33,7 @@ const updateSettingsSchema = z
     taxEnabled: z.boolean().optional(),
     taxPricingMode: z.enum(['INCLUSIVE', 'EXCLUSIVE']).optional(),
     defaultGstBps: z.number().int().min(0).max(2800).optional(),
-    invoiceNumberPattern: z.string().trim().min(5).max(40).optional(),
+    // invoiceNumberPattern is intentionally NOT editable (locked to {CAFE2}{DEV2}/{FY4}/{SEQ6}).
     offlineHeartbeatTimeoutSec: z.number().int().min(20).max(600).optional(),
     deviceAckTimeoutSec: z.number().int().min(15).max(300).optional(),
     deliveryAcceptTimeoutSec: z.number().int().min(60).max(3600).optional(),
@@ -65,6 +66,8 @@ const upiSchema = z
   })
   .strict();
 
+const TIME_HHMM_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
+
 const hoursSchema = z
   .object({
     hours: z
@@ -73,18 +76,20 @@ const hoursSchema = z
           .object({
             dayOfWeek: z.number().int().min(0).max(6),
             isClosed: z.boolean(),
-            openTimeLocal: z
-              .string()
-              .regex(/^\d{2}:\d{2}$/)
-              .nullable(),
-            closeTimeLocal: z
-              .string()
-              .regex(/^\d{2}:\d{2}$/)
-              .nullable(),
+            openTimeLocal: z.string().regex(TIME_HHMM_REGEX, 'Invalid HH:MM time').nullable(),
+            closeTimeLocal: z.string().regex(TIME_HHMM_REGEX, 'Invalid HH:MM time').nullable(),
           })
-          .strict(),
+          .strict()
+          .refine(
+            (h) => h.isClosed || (h.openTimeLocal !== null && h.closeTimeLocal !== null),
+            'Open days must specify openTimeLocal and closeTimeLocal.',
+          ),
       )
-      .max(7),
+      .max(7)
+      .refine((arr) => {
+        const seen = new Set(arr.map((h) => h.dayOfWeek));
+        return seen.size === arr.length;
+      }, 'Duplicate dayOfWeek entries are not allowed.'),
   })
   .strict();
 
@@ -97,6 +102,13 @@ const onlineOverrideSchema = z
 const createTableSchema = z
   .object({
     tableLabel: z.string().trim().min(1).max(30),
+  })
+  .strict();
+
+const updateTableSchema = z
+  .object({
+    tableLabel: z.string().trim().min(1).max(30).optional(),
+    isActive: z.boolean().optional(),
   })
   .strict();
 
@@ -225,6 +237,21 @@ export async function registerCafeRoutes(
       }
       const table = await createTable(deps.prisma, req.staffAuth!, parsed.data.tableLabel);
       return reply.code(201).send({ data: table, meta: { requestId: req.id } });
+    },
+  );
+
+  app.patch(
+    '/api/v1/staff/tables/:id',
+    { preHandler: [requireStaffAuth, requirePermission('cafe.tables.manage')] },
+    async (req, reply) => {
+      const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
+      const parsed = updateTableSchema.safeParse(req.body);
+      if (!params.success || !parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table update payload.');
+      }
+      const clean = stripUndefined(parsed.data) as Parameters<typeof updateTable>[3];
+      const table = await updateTable(deps.prisma, req.staffAuth!, params.data.id, clean);
+      return reply.code(200).send({ data: table, meta: { requestId: req.id } });
     },
   );
 

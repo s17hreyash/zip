@@ -23,6 +23,28 @@ export interface AppDependencies {
   enableGlobalRateLimit?: boolean;
 }
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function mapPrismaError(err: unknown): AppError | null {
+  if (!err || typeof err !== 'object') return null;
+  const e = err as { code?: unknown; name?: unknown };
+  if (typeof e.code !== 'string') return null;
+  switch (e.code) {
+    case 'P2002':
+      return new AppError(409, 'CONFLICT', 'A record with the same unique value already exists.');
+    case 'P2003':
+      return new AppError(400, 'INVALID_REFERENCE', 'Referenced resource is invalid.');
+    case 'P2025':
+      return new AppError(404, 'NOT_FOUND', 'Resource not found.');
+    case 'P2000':
+    case 'P2007':
+    case 'P2019':
+      return new AppError(400, 'VALIDATION_ERROR', 'Invalid input value.');
+    default:
+      return null;
+  }
+}
+
 export async function buildApp(deps: AppDependencies) {
   const app = Fastify({
     loggerInstance: deps.logger,
@@ -35,19 +57,65 @@ export async function buildApp(deps: AppDependencies) {
     global: deps.enableGlobalRateLimit ?? true,
     max: 120,
     timeWindow: '1 minute',
-    // Signed-in traffic is keyed by session token hash or device ID, never shared cafe Wi-Fi IP.
-    keyGenerator: (req) => {
-      const staffCookie = req.cookies['__Host-zip_staff'] ?? req.cookies['zip_staff'];
-      if (staffCookie) {
-        return `staff:${hashToken(staffCookie).slice(0, 16)}`;
-      }
-      const customerCookie = req.cookies['__Host-zip_customer'] ?? req.cookies['zip_customer'];
-      if (customerCookie) {
-        return `cust:${hashToken(customerCookie).slice(0, 16)}`;
-      }
-      const deviceHeader = req.headers['x-device-id'];
-      if (typeof deviceHeader === 'string' && deviceHeader.length > 0 && deviceHeader.length <= 64) {
-        return `device:${deviceHeader}`;
+    // Key by session or device identity ONLY after verifying it in PostgreSQL.
+    // Unverified/forged cookies or x-device-id headers always fall back to IP.
+    keyGenerator: async (req) => {
+      if (deps.prisma) {
+        const now = new Date();
+        const staffCookie = req.cookies['__Host-zip_staff'] ?? req.cookies['zip_staff'];
+        if (staffCookie && staffCookie.length >= 16 && staffCookie.length <= 256) {
+          try {
+            const session = await deps.prisma.staffSession.findUnique({
+              where: { tokenHash: hashToken(staffCookie) },
+              select: {
+                id: true,
+                revokedAt: true,
+                expiresAt: true,
+                user: { select: { isActive: true } },
+              },
+            });
+            if (session && session.revokedAt === null && session.expiresAt > now && session.user.isActive) {
+              return `staff:${session.id}`;
+            }
+          } catch {
+            // Fall through to IP bucket on DB errors.
+          }
+        }
+
+        const customerCookie = req.cookies['__Host-zip_customer'] ?? req.cookies['zip_customer'];
+        if (customerCookie && customerCookie.length >= 16 && customerCookie.length <= 256) {
+          try {
+            const session = await deps.prisma.customerSession.findUnique({
+              where: { tokenHash: hashToken(customerCookie) },
+              select: {
+                id: true,
+                revokedAt: true,
+                expiresAt: true,
+                customer: { select: { erasedAt: true } },
+              },
+            });
+            if (session && session.revokedAt === null && session.expiresAt > now && session.customer.erasedAt === null) {
+              return `cust:${session.id}`;
+            }
+          } catch {
+            // Fall through to IP bucket on DB errors.
+          }
+        }
+
+        const deviceHeader = req.headers['x-device-id'];
+        if (typeof deviceHeader === 'string' && UUID_REGEX.test(deviceHeader)) {
+          try {
+            const device = await deps.prisma.device.findFirst({
+              where: { id: deviceHeader, status: 'ACTIVE', revokedAt: null },
+              select: { id: true },
+            });
+            if (device) {
+              return `device:${device.id}`;
+            }
+          } catch {
+            // Fall through to IP bucket on DB errors.
+          }
+        }
       }
       return `ip:${req.ip}`;
     },
@@ -76,16 +144,17 @@ export async function buildApp(deps: AppDependencies) {
 
   // Never leak raw error messages, stacks, tokens, or query strings to clients.
   app.setErrorHandler((err, req, reply) => {
-    if (err instanceof AppError) {
+    const appErr = err instanceof AppError ? err : mapPrismaError(err);
+    if (appErr) {
       req.log.info(
-        { code: err.code, statusCode: err.statusCode, method: req.method, url: sanitizeUrlForLog(req.url) },
+        { code: appErr.code, statusCode: appErr.statusCode, method: req.method, url: sanitizeUrlForLog(req.url) },
         'Handled application error',
       );
-      return reply.code(err.statusCode).send({
+      return reply.code(appErr.statusCode).send({
         error: {
-          code: err.code,
-          message: err.message,
-          ...(err.details ? { details: err.details } : {}),
+          code: appErr.code,
+          message: appErr.message,
+          ...(appErr.details ? { details: appErr.details } : {}),
           requestId: req.id,
         },
       });
