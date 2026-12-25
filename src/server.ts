@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { runOrderAckExpiry, runTableSessionAutoClose } from './modules/orders/orders.service.js';
 import { createWhatsAppAdapter } from './modules/whatsapp/whatsapp.adapter.js';
 import { createPrismaClient } from './shared/db.js';
 import { loadDotEnvIfPresent, parseEnv } from './shared/env.js';
@@ -38,8 +39,25 @@ async function main(): Promise<void> {
     },
   });
 
+  // Durable 15s background tickers for 60s ACK expiry and automatic table session closure.
+  let tickerRunning = false;
+  const orderTicker = setInterval(async () => {
+    if (tickerRunning) return;
+    tickerRunning = true;
+    try {
+      await runOrderAckExpiry(prisma);
+      await runTableSessionAutoClose(prisma);
+    } catch (err) {
+      logger.error({ err }, 'Order maintenance ticker error');
+    } finally {
+      tickerRunning = false;
+    }
+  }, 15_000);
+  orderTicker.unref();
+
   const shutdown = async (signal: string) => {
     logger.info({ signal }, 'Shutting down server');
+    clearInterval(orderTicker);
     await app.close();
     await prisma.$disconnect();
     process.exit(0);
