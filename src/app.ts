@@ -6,7 +6,10 @@ import type { Logger } from 'pino';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import type { AuthConfig } from './modules/auth/auth.service.js';
 import { registerCafeRoutes } from './modules/cafes/cafes.routes.js';
+import { registerCustomerRoutes } from './modules/customers/customers.routes.js';
+import type { CustomerAuthConfig } from './modules/customers/customers.service.js';
 import { registerMenuRoutes } from './modules/menu/menu.routes.js';
+import type { WhatsAppAdapter } from './modules/whatsapp/whatsapp.adapter.js';
 import { hashToken } from './shared/crypto.js';
 import { sanitizeUrlForLog } from './shared/logger.js';
 import { buildOriginCheckHook } from './shared/origin-check.js';
@@ -20,6 +23,8 @@ export interface AppDependencies {
   trustProxy?: boolean | string | string[];
   cookieSecure?: boolean;
   authConfig?: AuthConfig;
+  customerAuthConfig?: CustomerAuthConfig;
+  whatsappAdapter?: WhatsAppAdapter;
   enableGlobalRateLimit?: boolean;
 }
 
@@ -235,6 +240,18 @@ export async function buildApp(deps: AppDependencies) {
       prisma: deps.prisma,
       cookieSecure: deps.cookieSecure ?? false,
     });
+    if (deps.whatsappAdapter) {
+      await registerCustomerRoutes(app, {
+        prisma: deps.prisma,
+        whatsapp: deps.whatsappAdapter,
+        customerAuthConfig: deps.customerAuthConfig ?? {
+          otpTtlMin: 5,
+          customerSessionTtlHours: 168,
+          consentNoticeVersion: '2026-12-v1',
+        },
+        cookieSecure: deps.cookieSecure ?? false,
+      });
+    }
   }
 
   return app;

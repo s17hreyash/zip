@@ -1,4 +1,5 @@
 import { buildApp } from './app.js';
+import { createWhatsAppAdapter } from './modules/whatsapp/whatsapp.adapter.js';
 import { createPrismaClient } from './shared/db.js';
 import { loadDotEnvIfPresent, parseEnv } from './shared/env.js';
 import { createLogger } from './shared/logger.js';
@@ -8,6 +9,10 @@ async function main(): Promise<void> {
   const env = parseEnv(process.env);
   const logger = createLogger(env.LOG_LEVEL);
   const prisma = createPrismaClient(env.DATABASE_URL);
+  const whatsappAdapter = createWhatsAppAdapter({
+    provider: env.WHATSAPP_PROVIDER,
+    nodeEnv: env.NODE_ENV,
+  });
 
   const app = await buildApp({
     logger,
@@ -19,6 +24,12 @@ async function main(): Promise<void> {
       sessionTtlHours: env.SESSION_TTL_HOURS,
       resetTokenTtlMin: env.RESET_TOKEN_TTL_MIN,
     },
+    customerAuthConfig: {
+      otpTtlMin: env.OTP_TTL_MIN,
+      customerSessionTtlHours: env.CUSTOMER_SESSION_TTL_HOURS,
+      consentNoticeVersion: env.CONSENT_NOTICE_VERSION,
+    },
+    whatsappAdapter,
     checkDatabaseReady: async () => {
       await prisma.$queryRaw`SELECT 1`;
       return true;

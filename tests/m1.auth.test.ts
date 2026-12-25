@@ -690,6 +690,10 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
       },
     });
     const app = await makeTestApp(sink);
+    const originalManager = await prisma.user.findUniqueOrThrow({
+      where: { id: managerAUserId },
+      select: { passwordHash: true },
+    });
     try {
       const sessionCookie = await loginAs(app, ownerAEmail, ownerAPassword);
       const issueRes = await app.inject({
@@ -700,17 +704,23 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
       });
       const resetToken = issueRes.json().data.resetToken as string;
       const newPass = `MgrReset!${suffix}-42`;
-      await app.inject({
+      const confirmRes = await app.inject({
         method: 'POST',
         url: '/api/v1/auth/staff/password-reset/confirm',
         headers: { origin: ALLOWED_ORIGIN },
         payload: { token: resetToken, newPassword: newPass },
       });
+      expect(confirmRes.statusCode).toBe(200);
 
       for (const secret of [ownerAPassword, sessionCookie, resetToken, newPass, 'zip_staff=']) {
         expect(rawLogs).not.toContain(secret);
       }
     } finally {
+      // Restore managerA's password so subsequent tests in this suite can log in cleanly.
+      await prisma.user.update({
+        where: { id: managerAUserId },
+        data: { passwordHash: originalManager.passwordHash },
+      });
       await app.close();
     }
   });

@@ -1,4 +1,4 @@
-import type { StaffRole } from '@prisma/client';
+import type { PhoneVerificationStatus, StaffRole } from '@prisma/client';
 
 export interface StaffAuthContext {
   sessionId: string;
@@ -9,6 +9,15 @@ export interface StaffAuthContext {
   activeCafeId: string;
   role: StaffRole;
   permissionsJson: Record<string, unknown>;
+}
+
+export interface CustomerAuthContext {
+  sessionId: string;
+  cafeId: string;
+  customerId: string;
+  phoneNormalized: string | null;
+  displayName: string | null;
+  phoneVerificationStatus: PhoneVerificationStatus;
 }
 
 export class AppError extends Error {
@@ -26,5 +35,6 @@ export class AppError extends Error {
 declare module 'fastify' {
   interface FastifyRequest {
     staffAuth?: StaffAuthContext;
+    customerAuth?: CustomerAuthContext;
   }
 }

@@ -21,6 +21,10 @@ const envSchema = z.object({
   COOKIE_SECURE: z
     .enum(['true', 'false'])
     .optional(),
+  WHATSAPP_PROVIDER: z.enum(['mock']).optional(),
+  OTP_TTL_MIN: z.coerce.number().int().min(1).max(15).default(5),
+  CUSTOMER_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(168),
+  CONSENT_NOTICE_VERSION: z.string().trim().min(1).max(40).default('2026-12-v1'),
 });
 
 export interface AppEnv {
@@ -34,6 +38,10 @@ export interface AppEnv {
   SESSION_TTL_HOURS: number;
   RESET_TOKEN_TTL_MIN: number;
   COOKIE_SECURE: boolean;
+  WHATSAPP_PROVIDER: 'mock';
+  OTP_TTL_MIN: number;
+  CUSTOMER_SESSION_TTL_HOURS: number;
+  CONSENT_NOTICE_VERSION: string;
 }
 
 function parseTrustProxy(raw: string): boolean | string | string[] {
@@ -58,6 +66,15 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
   const data = result.data;
+  const whatsappProvider = data.WHATSAPP_PROVIDER ?? (data.NODE_ENV === 'production' ? undefined : 'mock');
+  if (data.NODE_ENV === 'production' && (!whatsappProvider || whatsappProvider === 'mock')) {
+    throw new Error(
+      'Invalid environment configuration: WHATSAPP_PROVIDER cannot be "mock" (or unset) in production.',
+    );
+  }
+  if (!whatsappProvider) {
+    throw new Error('Invalid environment configuration: WHATSAPP_PROVIDER is required.');
+  }
   const allowedOrigins = data.ALLOWED_ORIGINS.split(',')
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
@@ -77,6 +94,10 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     SESSION_TTL_HOURS: data.SESSION_TTL_HOURS,
     RESET_TOKEN_TTL_MIN: data.RESET_TOKEN_TTL_MIN,
     COOKIE_SECURE: cookieSecure,
+    WHATSAPP_PROVIDER: whatsappProvider,
+    OTP_TTL_MIN: data.OTP_TTL_MIN,
+    CUSTOMER_SESSION_TTL_HOURS: data.CUSTOMER_SESSION_TTL_HOURS,
+    CONSENT_NOTICE_VERSION: data.CONSENT_NOTICE_VERSION,
   };
 }
 
