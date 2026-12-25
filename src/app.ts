@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import type { Logger } from 'pino';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import type { AuthConfig } from './modules/auth/auth.service.js';
+import { registerBillingRoutes } from './modules/billing/billing.routes.js';
 import { registerCafeRoutes } from './modules/cafes/cafes.routes.js';
 import { registerCustomerRoutes } from './modules/customers/customers.routes.js';
 import type { CustomerAuthConfig } from './modules/customers/customers.service.js';
@@ -250,6 +251,10 @@ export async function buildApp(deps: AppDependencies) {
         deps.trackingTokenSecret ?? 'zip-dev-only-tracking-token-secret-do-not-use-in-prod',
     });
     await registerKitchenRoutes(app, {
+      prisma: deps.prisma,
+      cookieSecure: deps.cookieSecure ?? false,
+    });
+    await registerBillingRoutes(app, {
       prisma: deps.prisma,
       cookieSecure: deps.cookieSecure ?? false,
     });

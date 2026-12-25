@@ -984,6 +984,7 @@ model Payment {
   method           PaymentMethod
   status           PaymentStatus
   amountPaise      Int           @map("amount_paise")
+  idempotencyKey   String?       @map("idempotency_key") @db.Uuid
   upiReference     String?       @map("upi_reference")
   verifiedByUserId String?       @map("verified_by_user_id") @db.Uuid
   verifiedAt       DateTime?     @map("verified_at") @db.Timestamptz(6)

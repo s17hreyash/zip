@@ -20,6 +20,7 @@ export type Permission =
   | 'customers.phone.read'
   | 'order.cancel_ready'
   | 'payment.waive'
+  | 'payment.refund'
   | 'day_end.close';
 
 // Permissions that can NEVER be escalated to non-OWNER roles via permissions_json overrides.
@@ -50,6 +51,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'customers.phone.read',
     'order.cancel_ready',
     'payment.waive',
+    'payment.refund',
     'day_end.close',
   ]),
   MANAGER: new Set<Permission>([
@@ -65,6 +67,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'customers.phone.read',
     'order.cancel_ready',
     'payment.waive',
+    'payment.refund',
     'day_end.close',
   ]),
   BARISTA_STAFF: new Set<Permission>([]),
