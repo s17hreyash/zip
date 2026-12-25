@@ -404,32 +404,43 @@ async function validateArrivalWindow(
     const startLocal = getLocalDayAndMinutes(timezone, arrivalWindowStart);
     const endLocal = getLocalDayAndMinutes(timezone, arrivalWindowEnd);
     const dayRow = hoursRows.find((r) => r.dayOfWeek === startLocal.dayOfWeek);
+    const prevDow = (startLocal.dayOfWeek + 6) % 7;
+    const prevDayRow = hoursRows.find((r) => r.dayOfWeek === prevDow);
 
-    if (!dayRow || dayRow.isClosed) {
-      throw new AppError(
-        400,
-        'OUTSIDE_OPERATING_HOURS',
-        'Cafe is closed during the selected arrival window.',
+    const fitsOwnDay = (() => {
+      if (!dayRow || dayRow.isClosed) return false;
+      const openMin = timeDateToMinutes(dayRow.openTimeLocal);
+      const closeMin = timeDateToMinutes(dayRow.closeTimeLocal);
+      if (openMin === null || closeMin === null) return false;
+      if (closeMin > openMin) {
+        return (
+          startLocal.dayOfWeek === endLocal.dayOfWeek &&
+          startLocal.minutes >= openMin &&
+          endLocal.minutes <= closeMin
+        );
+      }
+      // Overnight shift starting today (e.g. 18:00 -> 02:00 next day)
+      if (startLocal.minutes < openMin) return false;
+      const sameDayAfterOpen = endLocal.dayOfWeek === startLocal.dayOfWeek && endLocal.minutes >= openMin;
+      const nextDayBeforeClose =
+        endLocal.dayOfWeek === (startLocal.dayOfWeek + 1) % 7 && endLocal.minutes <= closeMin;
+      return sameDayAfterOpen || nextDayBeforeClose;
+    })();
+
+    // Overnight spillover from previous day applies EVEN when today is marked CLOSED!
+    const fitsPrevOvernight = (() => {
+      if (!prevDayRow || prevDayRow.isClosed) return false;
+      const prevOpen = timeDateToMinutes(prevDayRow.openTimeLocal);
+      const prevClose = timeDateToMinutes(prevDayRow.closeTimeLocal);
+      if (prevOpen === null || prevClose === null || prevClose > prevOpen) return false;
+      return (
+        startLocal.dayOfWeek === endLocal.dayOfWeek &&
+        startLocal.minutes < prevClose &&
+        endLocal.minutes <= prevClose
       );
-    }
-    const openMin = timeDateToMinutes(dayRow.openTimeLocal);
-    const closeMin = timeDateToMinutes(dayRow.closeTimeLocal);
-    if (openMin === null || closeMin === null) {
-      throw new AppError(
-        400,
-        'OUTSIDE_OPERATING_HOURS',
-        'Cafe operating hours are not configured for the selected day.',
-      );
-    }
+    })();
 
-    const fitsSameDay = closeMin > openMin && startLocal.minutes >= openMin && endLocal.minutes <= closeMin && startLocal.dayOfWeek === endLocal.dayOfWeek;
-    const fitsOvernight =
-      closeMin <= openMin &&
-      ((startLocal.minutes >= openMin &&
-        (endLocal.minutes >= openMin || endLocal.minutes <= closeMin)) ||
-        (startLocal.minutes < closeMin && endLocal.minutes <= closeMin));
-
-    if (!fitsSameDay && !fitsOvernight) {
+    if (!fitsOwnDay && !fitsPrevOvernight) {
       throw new AppError(
         400,
         'OUTSIDE_OPERATING_HOURS',
@@ -1565,7 +1576,7 @@ export async function runUnacceptedOrderExpiry(
         data: {
           orderStatus: 'EXPIRED',
           ...(row.payment_status === 'UNPAID' ? { paymentStatus: 'VOIDED' } : {}),
-          cancelRejectReason: 'UNPAID_TIMEOUT',
+          cancelRejectReason: 'ACCEPTANCE_TIMEOUT',
           cancelRejectNote: 'ACCEPTANCE_SLA_EXPIRED',
         },
       });
@@ -1580,7 +1591,7 @@ export async function runUnacceptedOrderExpiry(
           fromStatus: 'PENDING_ACCEPTANCE',
           toStatus: 'EXPIRED',
           actorType: 'system',
-          reason: 'ACCEPTANCE_SLA_EXPIRED',
+          reason: 'ACCEPTANCE_TIMEOUT',
         },
       });
     }
