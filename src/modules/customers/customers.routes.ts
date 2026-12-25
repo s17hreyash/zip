@@ -90,9 +90,10 @@ export async function registerCustomerRoutes(
   const verifyIpBuckets = new Map<string, RateBucket>();
   const verifyPhoneBuckets = new Map<string, RateBucket>();
 
-  const reqIpMax = deps.customerAuthConfig.otpRequestMaxPerIp ?? 10;
+  // Busy cafe Wi-Fi shares one IP across many customers: generous per-IP limits, strict per-phone limits.
+  const reqIpMax = deps.customerAuthConfig.otpRequestMaxPerIp ?? 100;
   const reqPhoneMax = deps.customerAuthConfig.otpRequestMaxPerPhone ?? 3;
-  const verifyIpMax = deps.customerAuthConfig.otpVerifyMaxPerIp ?? 20;
+  const verifyIpMax = deps.customerAuthConfig.otpVerifyMaxPerIp ?? 200;
   const verifyPhoneMax = deps.customerAuthConfig.otpVerifyMaxPerPhone ?? 10;
 
   async function requireCustomerAuth(req: FastifyRequest, _reply: FastifyReply) {

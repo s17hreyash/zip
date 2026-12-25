@@ -145,29 +145,45 @@ export async function registerMenuRoutes(
 ) {
   const requireStaffAuth = buildRequireStaffAuth(deps.prisma, deps.cookieSecure);
 
-  // Public browsing (NO LOGIN REQUIRED)
-  app.get('/api/v1/public/:cafeSlug/menu', async (req, reply) => {
-    const params = z.object({ cafeSlug: z.string().min(1).max(60) }).safeParse(req.params);
-    if (!params.success) {
-      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid cafe slug.');
-    }
-    const data = await getPublicCafeMenu(deps.prisma, params.data.cafeSlug);
-    return reply.code(200).send({ data, meta: { requestId: req.id } });
-  });
+  // Public browsing (NO LOGIN REQUIRED) — high per-IP limit for busy shared cafe Wi-Fi
+  const publicBrowseRateLimit = {
+    rateLimit: {
+      max: 600,
+      timeWindow: '1 minute',
+      keyGenerator: (req: { ip: string }) => `pub_browse:${req.ip}`,
+    },
+  };
 
-  app.get('/api/v1/public/:cafeSlug/tables/:qrToken', async (req, reply) => {
-    const params = z
-      .object({
-        cafeSlug: z.string().min(1).max(60),
-        qrToken: z.string().min(10).max(200),
-      })
-      .safeParse(req.params);
-    if (!params.success) {
-      throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table QR request.');
-    }
-    const data = await getPublicTableMenu(deps.prisma, params.data.cafeSlug, params.data.qrToken);
-    return reply.code(200).send({ data, meta: { requestId: req.id } });
-  });
+  app.get(
+    '/api/v1/public/:cafeSlug/menu',
+    { config: publicBrowseRateLimit },
+    async (req, reply) => {
+      const params = z.object({ cafeSlug: z.string().min(1).max(60) }).safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid cafe slug.');
+      }
+      const data = await getPublicCafeMenu(deps.prisma, params.data.cafeSlug);
+      return reply.code(200).send({ data, meta: { requestId: req.id } });
+    },
+  );
+
+  app.get(
+    '/api/v1/public/:cafeSlug/tables/:qrToken',
+    { config: publicBrowseRateLimit },
+    async (req, reply) => {
+      const params = z
+        .object({
+          cafeSlug: z.string().min(1).max(60),
+          qrToken: z.string().min(10).max(200),
+        })
+        .safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table QR request.');
+      }
+      const data = await getPublicTableMenu(deps.prisma, params.data.cafeSlug, params.data.qrToken);
+      return reply.code(200).send({ data, meta: { requestId: req.id } });
+    },
+  );
 
   // Staff menu snapshot
   app.get(

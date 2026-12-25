@@ -98,7 +98,7 @@ export async function registerAuthRoutes(
     }
   }
 
-  async function requireStaffAuth(req: FastifyRequest, _reply: FastifyReply) {
+  async function requireStaffSession(req: FastifyRequest, _reply: FastifyReply) {
     const rawCookie = req.cookies[cookieName];
     if (!rawCookie) {
       throw new AppError(401, 'UNAUTHENTICATED', 'Authentication required.');
@@ -108,6 +108,17 @@ export async function registerAuthRoutes(
       throw new AppError(401, 'UNAUTHENTICATED', 'Session is invalid or expired.');
     }
     req.staffAuth = auth;
+  }
+
+  async function requireStaffAuth(req: FastifyRequest, reply: FastifyReply) {
+    await requireStaffSession(req, reply);
+    if (req.staffAuth?.invitationsOnly) {
+      throw new AppError(
+        403,
+        'INVITATION_ACCEPTANCE_REQUIRED',
+        'Please accept a pending cafe invitation before accessing staff features.',
+      );
+    }
   }
 
   app.post(
@@ -160,7 +171,7 @@ export async function registerAuthRoutes(
 
   app.post(
     '/api/v1/auth/staff/logout',
-    { preHandler: [requireStaffAuth] },
+    { preHandler: [requireStaffSession] },
     async (req, reply) => {
       await logoutStaff(deps.prisma, req.staffAuth!);
       reply.clearCookie(cookieName, {
@@ -178,7 +189,7 @@ export async function registerAuthRoutes(
 
   app.get(
     '/api/v1/auth/staff/me',
-    { preHandler: [requireStaffAuth] },
+    { preHandler: [requireStaffSession] },
     async (req, reply) => {
       const me = await getStaffMe(deps.prisma, req.staffAuth!);
       return reply.code(200).send({
@@ -207,7 +218,7 @@ export async function registerAuthRoutes(
   // Pending invitations for the signed-in staff user (existing accounts invited by another cafe)
   app.get(
     '/api/v1/auth/staff/invitations',
-    { preHandler: [requireStaffAuth] },
+    { preHandler: [requireStaffSession] },
     async (req, reply) => {
       const invitations = await listPendingInvitations(deps.prisma, req.staffAuth!.userId);
       return reply.code(200).send({
@@ -219,7 +230,7 @@ export async function registerAuthRoutes(
 
   app.post(
     '/api/v1/auth/staff/invitations/:id/accept',
-    { preHandler: [requireStaffAuth] },
+    { preHandler: [requireStaffSession] },
     async (req, reply) => {
       const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
       if (!params.success) {
@@ -235,7 +246,7 @@ export async function registerAuthRoutes(
 
   app.post(
     '/api/v1/auth/staff/invitations/:id/decline',
-    { preHandler: [requireStaffAuth] },
+    { preHandler: [requireStaffSession] },
     async (req, reply) => {
       const params = z.object({ id: z.string().uuid() }).safeParse(req.params);
       if (!params.success) {

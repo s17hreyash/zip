@@ -26,6 +26,8 @@ async function main(): Promise<void> {
     },
     customerAuthConfig: {
       otpTtlMin: env.OTP_TTL_MIN,
+      otpDailyMaxPerPhoneGlobal: env.OTP_DAILY_MAX_PER_PHONE_GLOBAL,
+      otpDailyMaxPerCafe: env.OTP_DAILY_MAX_PER_CAFE,
       customerSessionTtlHours: env.CUSTOMER_SESSION_TTL_HOURS,
       consentNoticeVersion: env.CONSENT_NOTICE_VERSION,
     },

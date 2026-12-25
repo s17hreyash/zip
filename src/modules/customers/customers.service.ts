@@ -20,6 +20,10 @@ export interface CustomerAuthConfig {
   otpRequestMaxPerPhone?: number;
   otpVerifyMaxPerIp?: number;
   otpVerifyMaxPerPhone?: number;
+  /** DB-backed rolling 24h cap per phone across ALL cafes (survives restarts). */
+  otpDailyMaxPerPhoneGlobal?: number;
+  /** DB-backed rolling 24h cap per cafe (survives restarts). */
+  otpDailyMaxPerCafe?: number;
 }
 
 function generateSixDigitOtp(): string {
@@ -28,7 +32,8 @@ function generateSixDigitOtp(): string {
 
 /**
  * Generates a 6-digit CSPRNG OTP, stores ONLY its Argon2id hash in
- * whatsapp_otp_challenges, and dispatches ephemerally via the WhatsApp adapter.
+ * whatsapp_otp_challenges, enforces DB-backed rolling 24h caps (per phone
+ * across all cafes AND per cafe), and dispatches ephemerally via the WhatsApp adapter.
  *
  * SECURITY:
  * - Raw OTP is NEVER stored in whatsapp_otp_challenges, notification_outbox, or logs.
@@ -52,9 +57,42 @@ export async function requestCustomerOtp(
   const otpCode = generateSixDigitOtp();
   const otpHash = await hashPassword(otpCode);
   const now = new Date();
+  const dayStart = new Date(now.getTime() - 24 * 60 * 60 * 1000);
   const expiresAt = new Date(now.getTime() + config.otpTtlMin * 60 * 1000);
+  const dailyMaxPerPhoneGlobal = config.otpDailyMaxPerPhoneGlobal ?? 10;
+  const dailyMaxPerCafe = config.otpDailyMaxPerCafe ?? 500;
 
   const challenge = await prisma.$transaction(async (tx) => {
+    // Serialize concurrent requests for the same phone and same cafe so daily caps cannot race.
+    const phoneLockHex = hashToken(`otp_phone:${phoneNormalized}`).slice(0, 15);
+    const cafeLockHex = hashToken(`otp_cafe:${cafe.id}`).slice(0, 15);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BigInt('0x' + phoneLockHex)})`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BigInt('0x' + cafeLockHex)})`;
+
+    const [globalPhoneCount, cafeCount] = await Promise.all([
+      tx.whatsappOtpChallenge.count({
+        where: { phoneNormalized, createdAt: { gte: dayStart } },
+      }),
+      tx.whatsappOtpChallenge.count({
+        where: { cafeId: cafe.id, createdAt: { gte: dayStart } },
+      }),
+    ]);
+
+    if (globalPhoneCount >= dailyMaxPerPhoneGlobal) {
+      throw new AppError(
+        429,
+        'OTP_DAILY_LIMIT_EXCEEDED',
+        'Daily verification code limit reached for this number. Please try again tomorrow.',
+      );
+    }
+    if (cafeCount >= dailyMaxPerCafe) {
+      throw new AppError(
+        429,
+        'OTP_DAILY_LIMIT_EXCEEDED',
+        'Daily verification code limit reached for this cafe. Please order at the counter.',
+      );
+    }
+
     // Invalidate any prior unconsumed challenge for this (cafe, phone).
     await tx.whatsappOtpChallenge.updateMany({
       where: {

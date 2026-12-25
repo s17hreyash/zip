@@ -35,15 +35,22 @@ export async function loginStaff(
     },
     include: {
       memberships: {
-        where: { isActive: true, status: 'ACTIVE' },
+        where: { status: { in: ['ACTIVE', 'PENDING'] } },
         include: { cafe: { select: { id: true, slug: true, name: true } } },
         orderBy: { createdAt: 'asc' },
       },
     },
   });
 
+  const activeMemberships = (user?.memberships ?? []).filter(
+    (m) => m.isActive && m.status === 'ACTIVE',
+  );
+  const pendingMemberships = (user?.memberships ?? []).filter(
+    (m) => m.status === 'PENDING',
+  );
+
   // Always run an Argon2id verify so account existence cannot be inferred from timing or message.
-  if (!user || !user.isActive || user.memberships.length === 0) {
+  if (!user || !user.isActive || (activeMemberships.length === 0 && pendingMemberships.length === 0)) {
     await runDummyPasswordCheck(input.password);
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid credentials.');
   }
@@ -53,7 +60,8 @@ export async function loginStaff(
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Invalid credentials.');
   }
 
-  const activeMembership = user.memberships[0]!;
+  const invitationsOnly = activeMemberships.length === 0;
+  const sessionMembership = (invitationsOnly ? pendingMemberships[0] : activeMemberships[0])!;
   const rawToken = generateOpaqueToken();
   const tokenHash = hashToken(rawToken);
   const expiresAt = new Date(Date.now() + config.sessionTtlHours * 3600 * 1000);
@@ -62,38 +70,40 @@ export async function loginStaff(
     await tx.staffSession.create({
       data: {
         userId: user.id,
-        activeCafeId: activeMembership.cafeId,
+        activeCafeId: sessionMembership.cafeId,
         tokenHash,
         expiresAt,
       },
     });
 
     await writeAuditLog(tx, {
-      cafeId: activeMembership.cafeId,
+      cafeId: sessionMembership.cafeId,
       actorUserId: user.id,
-      actorRole: activeMembership.role,
-      action: 'staff.login',
+      actorRole: invitationsOnly ? 'INVITED' : sessionMembership.role,
+      action: invitationsOnly ? 'staff.login_invitations_only' : 'staff.login',
       entityType: 'staff_session',
-      metadata: { expiresAt: expiresAt.toISOString() },
+      metadata: { expiresAt: expiresAt.toISOString(), invitationsOnly },
     });
   });
 
   return {
     rawToken,
     expiresAt,
+    invitationsOnly,
     user: {
       id: user.id,
       email: user.email,
       fullName: user.fullName,
     },
-    activeCafe: activeMembership.cafe,
-    role: activeMembership.role,
-    authorizedCafes: user.memberships.map((m) => ({
+    activeCafe: invitationsOnly ? null : sessionMembership.cafe,
+    role: invitationsOnly ? null : sessionMembership.role,
+    authorizedCafes: activeMemberships.map((m) => ({
       id: m.cafe.id,
       slug: m.cafe.slug,
       name: m.cafe.name,
       role: m.role,
     })),
+    pendingInvitationCount: pendingMemberships.length,
   };
 }
 
@@ -135,7 +145,25 @@ export async function authenticateStaffToken(
   });
 
   if (!membership || !membership.isActive || membership.status !== 'ACTIVE') {
-    return null;
+    // Allow invitations-only session ONLY when the user has at least one PENDING invitation.
+    const pending = await prisma.cafeMembership.findFirst({
+      where: { userId: session.userId, status: 'PENDING' },
+      select: { cafeId: true, role: true },
+    });
+    if (!pending) {
+      return null;
+    }
+    return {
+      sessionId: session.id,
+      userId: session.user.id,
+      email: session.user.email,
+      phoneNormalized: session.user.phoneNormalized,
+      fullName: session.user.fullName,
+      activeCafeId: session.activeCafeId,
+      role: pending.role,
+      permissionsJson: {},
+      invitationsOnly: true,
+    };
   }
 
   return {
@@ -147,6 +175,7 @@ export async function authenticateStaffToken(
     activeCafeId: session.activeCafeId,
     role: membership.role,
     permissionsJson: (membership.permissionsJson as Record<string, unknown>) ?? {},
+    invitationsOnly: false,
   };
 }
 
@@ -159,7 +188,7 @@ export async function logoutStaff(prisma: PrismaClient, auth: StaffAuthContext):
     await writeAuditLog(tx, {
       cafeId: auth.activeCafeId,
       actorUserId: auth.userId,
-      actorRole: auth.role,
+      actorRole: auth.invitationsOnly ? 'INVITED' : auth.role,
       action: 'staff.logout',
       entityType: 'staff_session',
       entityId: auth.sessionId,
@@ -168,22 +197,31 @@ export async function logoutStaff(prisma: PrismaClient, auth: StaffAuthContext):
 }
 
 export async function getStaffMe(prisma: PrismaClient, auth: StaffAuthContext) {
-  const memberships = await prisma.cafeMembership.findMany({
-    where: { userId: auth.userId, isActive: true, status: 'ACTIVE' },
-    include: { cafe: { select: { id: true, slug: true, name: true } } },
-    orderBy: { createdAt: 'asc' },
-  });
+  const [memberships, pendingCount] = await Promise.all([
+    prisma.cafeMembership.findMany({
+      where: { userId: auth.userId, isActive: true, status: 'ACTIVE' },
+      include: { cafe: { select: { id: true, slug: true, name: true } } },
+      orderBy: { createdAt: 'asc' },
+    }),
+    prisma.cafeMembership.count({
+      where: { userId: auth.userId, status: 'PENDING' },
+    }),
+  ]);
 
-  const active = memberships.find((m) => m.cafeId === auth.activeCafeId);
+  const active = auth.invitationsOnly
+    ? undefined
+    : memberships.find((m) => m.cafeId === auth.activeCafeId);
   return {
     user: {
       id: auth.userId,
       email: auth.email,
       fullName: auth.fullName,
     },
+    invitationsOnly: Boolean(auth.invitationsOnly),
+    pendingInvitationCount: pendingCount,
     activeCafe: active?.cafe ?? null,
-    role: auth.role,
-    permissions: auth.permissionsJson,
+    role: auth.invitationsOnly ? null : auth.role,
+    permissions: auth.invitationsOnly ? {} : auth.permissionsJson,
     authorizedCafes: memberships.map((m) => ({
       id: m.cafe.id,
       slug: m.cafe.slug,
@@ -430,6 +468,14 @@ export async function respondToInvitation(
           : { status: 'DECLINED', isActive: false, revokedAt: now },
     });
 
+    // If the user logged in with an invitations-only session, promote the session to the newly accepted cafe.
+    if (decision === 'ACCEPT' && auth.invitationsOnly) {
+      await tx.staffSession.update({
+        where: { id: auth.sessionId },
+        data: { activeCafeId: invite.cafeId, lastSeenAt: now },
+      });
+    }
+
     await writeAuditLog(tx, {
       cafeId: invite.cafeId,
       actorUserId: auth.userId,
@@ -503,11 +549,16 @@ export async function updateCafeMember(
       throw new AppError(404, 'NOT_FOUND', 'Staff member not found.');
     }
 
-    if (existing.status === 'PENDING' && input.isActive === true) {
+    if (
+      input.isActive === true &&
+      (existing.status === 'PENDING' ||
+        existing.status === 'DECLINED' ||
+        (existing.status === 'REVOKED' && existing.acceptedAt === null))
+    ) {
       throw new AppError(
         409,
         'INVITE_NOT_ACCEPTED',
-        'A pending invitation cannot be activated until the user accepts it.',
+        'Only a previously accepted membership can be reactivated. Send a new invitation instead.',
       );
     }
 

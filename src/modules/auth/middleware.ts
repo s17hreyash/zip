@@ -18,6 +18,13 @@ export function buildRequireStaffAuth(prisma: PrismaClient, cookieSecure: boolea
     if (!auth) {
       throw new AppError(401, 'UNAUTHENTICATED', 'Session is invalid or expired.');
     }
+    if (auth.invitationsOnly) {
+      throw new AppError(
+        403,
+        'INVITATION_ACCEPTANCE_REQUIRED',
+        'Please accept a pending cafe invitation before accessing staff features.',
+      );
+    }
     req.staffAuth = auth;
   };
 }

@@ -23,6 +23,8 @@ const envSchema = z.object({
     .optional(),
   WHATSAPP_PROVIDER: z.enum(['mock']).optional(),
   OTP_TTL_MIN: z.coerce.number().int().min(1).max(15).default(5),
+  OTP_DAILY_MAX_PER_PHONE_GLOBAL: z.coerce.number().int().min(1).max(100).default(10),
+  OTP_DAILY_MAX_PER_CAFE: z.coerce.number().int().min(1).max(10000).default(500),
   CUSTOMER_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(168),
   CONSENT_NOTICE_VERSION: z.string().trim().min(1).max(40).default('2026-12-v1'),
 });
@@ -40,6 +42,8 @@ export interface AppEnv {
   COOKIE_SECURE: boolean;
   WHATSAPP_PROVIDER: 'mock';
   OTP_TTL_MIN: number;
+  OTP_DAILY_MAX_PER_PHONE_GLOBAL: number;
+  OTP_DAILY_MAX_PER_CAFE: number;
   CUSTOMER_SESSION_TTL_HOURS: number;
   CONSENT_NOTICE_VERSION: string;
 }
@@ -96,6 +100,8 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     COOKIE_SECURE: cookieSecure,
     WHATSAPP_PROVIDER: whatsappProvider,
     OTP_TTL_MIN: data.OTP_TTL_MIN,
+    OTP_DAILY_MAX_PER_PHONE_GLOBAL: data.OTP_DAILY_MAX_PER_PHONE_GLOBAL,
+    OTP_DAILY_MAX_PER_CAFE: data.OTP_DAILY_MAX_PER_CAFE,
     CUSTOMER_SESSION_TTL_HOURS: data.CUSTOMER_SESSION_TTL_HOURS,
     CONSENT_NOTICE_VERSION: data.CONSENT_NOTICE_VERSION,
   };
