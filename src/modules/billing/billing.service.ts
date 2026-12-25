@@ -2184,6 +2184,8 @@ export interface SettleTargetInput {
   upiReference?: string | undefined;
   deviceId?: string | undefined;
   amountPaise?: number | undefined;
+  expectedTotalPaise?: number | undefined;
+  expectedRemainingPaise?: number | undefined;
 }
 
 const KITCHEN_RUNNING_STATUSES = [
@@ -2295,6 +2297,30 @@ export async function settleOrder(
       0,
       order.totalPaise - payState.paidSumPaise - payState.waivedSumPaise,
     );
+    if (input.expectedTotalPaise !== undefined && input.expectedTotalPaise !== order.totalPaise) {
+      throw new AppError(
+        409,
+        'BILL_CHANGED',
+        'The bill total has changed since you opened it. Please review the updated total and try again.',
+        {
+          expectedTotalPaise: input.expectedTotalPaise,
+          actualTotalPaise: order.totalPaise,
+          actualRemainingPaise: remainingBefore,
+        },
+      );
+    }
+    if (input.expectedRemainingPaise !== undefined && input.expectedRemainingPaise !== remainingBefore) {
+      throw new AppError(
+        409,
+        'BILL_CHANGED',
+        'The remaining balance has changed since you opened it. Please review the updated balance and try again.',
+        {
+          expectedRemainingPaise: input.expectedRemainingPaise,
+          actualRemainingPaise: remainingBefore,
+          actualTotalPaise: order.totalPaise,
+        },
+      );
+    }
     if (remainingBefore === 0) {
       throw new AppError(409, 'ALREADY_SETTLED', 'This order has already been settled.');
     }
@@ -2522,6 +2548,30 @@ export async function settleTableSession(
       0,
       totals.totalPaise - payState.paidSumPaise - payState.waivedSumPaise,
     );
+    if (input.expectedTotalPaise !== undefined && input.expectedTotalPaise !== totals.totalPaise) {
+      throw new AppError(
+        409,
+        'BILL_CHANGED',
+        'The table bill total has changed since you opened it. Please review the updated total and try again.',
+        {
+          expectedTotalPaise: input.expectedTotalPaise,
+          actualTotalPaise: totals.totalPaise,
+          actualRemainingPaise: remainingBefore,
+        },
+      );
+    }
+    if (input.expectedRemainingPaise !== undefined && input.expectedRemainingPaise !== remainingBefore) {
+      throw new AppError(
+        409,
+        'BILL_CHANGED',
+        'The remaining table balance has changed since you opened it. Please review the updated balance and try again.',
+        {
+          expectedRemainingPaise: input.expectedRemainingPaise,
+          actualRemainingPaise: remainingBefore,
+          actualTotalPaise: totals.totalPaise,
+        },
+      );
+    }
     if (remainingBefore === 0) {
       throw new AppError(409, 'ALREADY_SETTLED', 'This table session has already been settled.');
     }

@@ -17,10 +17,14 @@
     clear(root);
     root.className = `print-wrap ${width === 58 ? 'w58' : 'w80'}`;
 
-    // Dynamic @page size matches chosen Windows thermal paper width
-    const styleTag = document.createElement('style');
-    styleTag.textContent = `@page { size: ${width}mm auto; margin: 2mm; }`;
-    document.head.appendChild(styleTag);
+    // Load dedicated external @page stylesheet (100% compliant with CSP style-src 'self')
+    const existingLink = document.getElementById('pageSizeCss');
+    if (existingLink) existingLink.remove();
+    const linkTag = document.createElement('link');
+    linkTag.id = 'pageSizeCss';
+    linkTag.rel = 'stylesheet';
+    linkTag.href = width === 58 ? '/test/print-58.css' : '/test/print-80.css';
+    document.head.appendChild(linkTag);
 
     if (d.isDuplicate) {
       root.appendChild(el('div', { class: 'print-dup', text: 'DUPLICATE' }));

@@ -8,6 +8,32 @@
   let cart = []; // { menuItemId, name, unitPaise, quantity, modifierOptionIds, modifierLabels, itemNote }
   let selectedTableId = null;
   let pendingCartKey = uuid();
+  let sse = null;
+  let lastEventId = '';
+  let refreshTimer = null;
+
+  // Preserved UI state across live SSE refreshes (never wipes open panels or typed inputs!)
+  const openOrderMoreIds = new Set();
+  const openSessionMoreIds = new Set();
+  const orderDrafts = new Map(); // orderId -> { splitAmt, splitMethod, splitUpiConfirmed, upiArrived }
+  const sessionDrafts = new Map(); // sessionId -> { splitAmt, splitMethod, splitUpiConfirmed, upiArrived }
+
+  function getOrderDraft(id) {
+    if (!orderDrafts.has(id)) {
+      orderDrafts.set(id, { splitAmt: '', splitMethod: 'CASH', splitUpiConfirmed: false, upiArrived: false });
+    }
+    return orderDrafts.get(id);
+  }
+  function getSessionDraft(id) {
+    if (!sessionDrafts.has(id)) {
+      sessionDrafts.set(id, { splitAmt: '', splitMethod: 'CASH', splitUpiConfirmed: false, upiArrived: false });
+    }
+    return sessionDrafts.get(id);
+  }
+
+  function resetCartKey() {
+    pendingCartKey = uuid();
+  }
 
   function todayLocal() {
     const d = new Date();
@@ -43,6 +69,13 @@
     return Math.round(num * 100);
   }
 
+  function handleActionError(e) {
+    showStatus($('status'), e.message, 'err');
+    if (e && e.payload && e.payload.error && e.payload.error.code === 'BILL_CHANGED') {
+      refreshLiveViews().catch(() => {});
+    }
+  }
+
   function withBusy(btn, fn) {
     return async () => {
       if (btn.disabled) return;
@@ -50,14 +83,18 @@
       try {
         await fn();
       } catch (e) {
-        showStatus($('status'), e.message, 'err');
+        handleActionError(e);
       } finally {
         btn.disabled = false;
       }
     };
   }
 
-  // --- Cart ---
+  // --- Cart (NEVER wiped by live refreshes!) ---
+  $('walkPhone').addEventListener('input', resetCartKey);
+  $('walkName').addEventListener('input', resetCartKey);
+  $('deviceSelect').addEventListener('change', resetCartKey);
+
   function renderCart() {
     const box = $('cartBox');
     clear(box);
@@ -72,9 +109,9 @@
       total += c.unitPaise * c.quantity;
       box.appendChild(el('div', { class: 'row' }, [
         el('span', { text: `${c.name}${c.modifierLabels.length ? ' (' + c.modifierLabels.join(', ') + ')' : ''} — ${formatPaise(c.unitPaise * c.quantity)}` }),
-        el('button', { text: '-', onclick: () => { if (c.quantity > 1) c.quantity -= 1; else cart.splice(i, 1); renderCart(); } }),
+        el('button', { text: '-', onclick: () => { if (c.quantity > 1) c.quantity -= 1; else cart.splice(i, 1); resetCartKey(); renderCart(); } }),
         el('strong', { text: String(c.quantity) }),
-        el('button', { text: '+', onclick: () => { c.quantity += 1; renderCart(); } }),
+        el('button', { text: '+', onclick: () => { c.quantity += 1; resetCartKey(); renderCart(); } }),
       ]));
     }
     $('cartTotal').textContent = `Est. Subtotal: ${formatPaise(total)} (final total & tax computed by server)`;
@@ -98,7 +135,7 @@
         itemNote: itemNote || '',
       });
     }
-    pendingCartKey = uuid();
+    resetCartKey();
     renderCart();
   }
 
@@ -171,6 +208,15 @@
     }
   }
 
+  function clearWalkInCartAndInputs() {
+    cart = [];
+    $('walkPhone').value = '';
+    $('walkName').value = '';
+    $('cartUpiConfirm').checked = false;
+    resetCartKey();
+    renderCart();
+  }
+
   async function submitCart(mode) {
     if (cart.length === 0) throw new Error('Cart is empty.');
     if (mode === 'UPI' && !$('cartUpiConfirm').checked) {
@@ -193,12 +239,9 @@
     });
     const orderId = order.orderId;
     if (mode === 'KITCHEN') {
-      cart = [];
-      $('cartUpiConfirm').checked = false;
-      pendingCartKey = uuid();
-      renderCart();
+      clearWalkInCartAndInputs();
       showPostActionPrint(`Sent #${order.orderNumber} to kitchen!`, 'order', orderId, true);
-      await refreshAll();
+      await refreshLiveViews();
       return;
     }
     const settled = await api(`/api/v1/staff/orders/${encodeURIComponent(orderId)}/settle`, {
@@ -208,36 +251,45 @@
         method: mode,
         upiConfirmed: mode === 'UPI' ? true : undefined,
         deviceId: $('deviceSelect').value || undefined,
+        expectedTotalPaise: order.totalPaise,
+        expectedRemainingPaise: order.totalPaise,
       },
     });
-    cart = [];
-    $('cartUpiConfirm').checked = false;
-    pendingCartKey = uuid();
-    renderCart();
+    clearWalkInCartAndInputs();
     showPostActionPrint(
       `Settled #${order.orderNumber} (${settled.invoice ? settled.invoice.invoiceNumber : mode}) — stays in kitchen until Ready.`,
       'order',
       orderId,
       true,
     );
-    await refreshAll();
+    await refreshLiveViews();
   }
 
   // --- Table Grid ---
   function renderSessionActions(s) {
+    const draft = getSessionDraft(s.id);
     const settleKeyCash = uuid();
     const settleKeyUpi = uuid();
     const upiCb = el('input', { type: 'checkbox' });
+    upiCb.checked = draft.upiArrived;
+    upiCb.addEventListener('change', () => { draft.upiArrived = upiCb.checked; });
+
     const btnCash = el('button', { class: 'big primary', text: `Cash (${formatPaise(s.remainingPaise)})` });
     const btnUpi = el('button', { class: 'big', text: 'UPI received' });
     btnCash.addEventListener('click', withBusy(btnCash, async () => {
       const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(s.id)}/settle`, {
         method: 'POST',
         headers: { 'Idempotency-Key': settleKeyCash },
-        body: { method: 'CASH', deviceId: $('deviceSelect').value || undefined },
+        body: {
+          method: 'CASH',
+          deviceId: $('deviceSelect').value || undefined,
+          expectedTotalPaise: s.totalPaise,
+          expectedRemainingPaise: s.remainingPaise,
+        },
       });
+      draft.upiArrived = false;
       showPostActionPrint(`Table ${s.tableLabel} settled!`, 'session', s.id, false);
-      await refreshAll();
+      await refreshLiveViews();
       if (res.invoice) showStatus($('status'), `Invoice ${res.invoice.invoiceNumber} issued.`, 'ok');
     }));
     btnUpi.addEventListener('click', withBusy(btnUpi, async () => {
@@ -245,17 +297,38 @@
       const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(s.id)}/settle`, {
         method: 'POST',
         headers: { 'Idempotency-Key': settleKeyUpi },
-        body: { method: 'UPI', upiConfirmed: true, deviceId: $('deviceSelect').value || undefined },
+        body: {
+          method: 'UPI',
+          upiConfirmed: true,
+          deviceId: $('deviceSelect').value || undefined,
+          expectedTotalPaise: s.totalPaise,
+          expectedRemainingPaise: s.remainingPaise,
+        },
       });
+      draft.upiArrived = false;
       showPostActionPrint(`Table ${s.tableLabel} settled (UPI)!`, 'session', s.id, false);
-      await refreshAll();
+      await refreshLiveViews();
       if (res.invoice) showStatus($('status'), `Invoice ${res.invoice.invoiceNumber} issued.`, 'ok');
     }));
 
-    const splitAmt = el('input', { type: 'number', step: '0.01', placeholder: 'Split Rs' });
+    const splitAmt = el('input', { type: 'number', step: '0.01', placeholder: 'Split Rs', value: draft.splitAmt });
+    splitAmt.addEventListener('input', () => { draft.splitAmt = splitAmt.value; });
     const splitMethod = el('select', {}, [el('option', { value: 'CASH', text: 'CASH' }), el('option', { value: 'UPI', text: 'UPI' })]);
+    splitMethod.value = draft.splitMethod;
+    const splitUpiCb = el('input', { type: 'checkbox' });
+    splitUpiCb.checked = draft.splitUpiConfirmed;
+    splitUpiCb.addEventListener('change', () => { draft.splitUpiConfirmed = splitUpiCb.checked; });
+    const splitUpiWrap = el('label', { class: splitMethod.value === 'UPI' ? '' : 'hidden' }, [splitUpiCb, ' Money arrived']);
+    splitMethod.addEventListener('change', () => {
+      draft.splitMethod = splitMethod.value;
+      splitUpiWrap.className = splitMethod.value === 'UPI' ? '' : 'hidden';
+    });
+
     const splitBtn = el('button', { text: 'Add split payment' });
     splitBtn.addEventListener('click', withBusy(splitBtn, async () => {
+      if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
+        throw new Error('Tick "Money arrived" to confirm UPI split payment.');
+      }
       await api(`/api/v1/staff/table-sessions/${encodeURIComponent(s.id)}/settle`, {
         method: 'POST',
         headers: { 'Idempotency-Key': uuid() },
@@ -263,39 +336,48 @@
           method: splitMethod.value,
           upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
           amountPaise: parseRupeesToPaise(splitAmt.value),
+          expectedTotalPaise: s.totalPaise,
+          expectedRemainingPaise: s.remainingPaise,
           deviceId: $('deviceSelect').value || undefined,
         },
       });
-      await refreshAll();
+      draft.splitAmt = '';
+      draft.splitUpiConfirmed = false;
+      await refreshLiveViews();
     }));
 
     const more = el('details', { class: 'more-box' }, [
       el('summary', { text: 'More (split, discount, waive, print)' }),
-      el('div', { class: 'row' }, [splitMethod, splitAmt, splitBtn]),
+      el('div', { class: 'row' }, [splitMethod, splitAmt, splitUpiWrap, splitBtn]),
       el('div', { class: 'row' }, [
         el('button', { text: 'Discount (10%)', onclick: async () => {
           try {
             const reason = window.prompt('Discount reason:') || '';
             await api(`/api/v1/staff/table-sessions/${encodeURIComponent(s.id)}/discount`, { method: 'POST', body: { discountType: 'PERCENT_BPS', discountValue: 1000, reason } });
-            await refreshAll();
-          } catch (e) { showStatus($('status'), e.message, 'err'); }
+            await refreshLiveViews();
+          } catch (e) { handleActionError(e); }
         } }),
         el('button', { class: 'danger', text: 'Waive', onclick: async () => {
           try {
             const reason = window.prompt('Waive reason (Manager/Owner only):') || '';
             await api(`/api/v1/staff/table-sessions/${encodeURIComponent(s.id)}/waive`, { method: 'POST', body: { reason } });
-            await refreshAll();
-          } catch (e) { showStatus($('status'), e.message, 'err'); }
+            await refreshLiveViews();
+          } catch (e) { handleActionError(e); }
         } }),
         el('button', { text: 'Print Receipt', onclick: () => openPrint('session', s.id, 'RECEIPT') }),
         el('button', { text: 'UPI Link', onclick: async () => {
           try {
             const qr = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(s.id)}/upi-qr`);
             showStatus($('status'), `UPI (${formatPaise(qr.amountPaise)}): ${qr.qrPayload}`, 'ok');
-          } catch (e) { showStatus($('status'), e.message, 'err'); }
+          } catch (e) { handleActionError(e); }
         } }),
       ]),
     ]);
+    more.open = openSessionMoreIds.has(s.id);
+    more.addEventListener('toggle', () => {
+      if (more.open) openSessionMoreIds.add(s.id);
+      else openSessionMoreIds.delete(s.id);
+    });
 
     return el('div', { class: 'card' }, [
       el('div', {}, [
@@ -358,6 +440,7 @@
 
   // --- Orders List (One Big Next Action, Rare Actions Behind "More") ---
   function renderOrderCard(o) {
+    const draft = getOrderDraft(o.orderId);
     const primaryRow = el('div', { class: 'row' });
     const addBig = (label, cls, fn) => {
       const b = el('button', { class: `big ${cls || ''}`, text: label });
@@ -371,30 +454,38 @@
     if (o.orderStatus === 'PENDING_ACK') {
       addBig('ACK Order', 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/ack`, { method: 'POST', body: { deviceId: $('deviceSelect').value || undefined } });
-        await refreshAll();
+        await refreshLiveViews();
       });
     } else if (o.orderStatus === 'PENDING_ACCEPTANCE') {
       addBig('Accept Order', 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/accept`, { method: 'POST' });
-        await refreshAll();
+        await refreshLiveViews();
       });
     } else if (o.orderStatus === 'PREPARING') {
       addBig('READY', 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/ready`, { method: 'POST' });
-        await refreshAll();
+        await refreshLiveViews();
       });
     } else if (!isDineIn && isUnpaid && o.orderStatus !== 'CANCELLED' && o.orderStatus !== 'REJECTED' && o.orderStatus !== 'EXPIRED') {
       const cashKey = uuid();
       const upiKey = uuid();
       const upiCb = el('input', { type: 'checkbox' });
+      upiCb.checked = draft.upiArrived;
+      upiCb.addEventListener('change', () => { draft.upiArrived = upiCb.checked; });
+
       addBig(`Cash (${formatPaise(o.totalPaise)})`, 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
           method: 'POST',
           headers: { 'Idempotency-Key': cashKey },
-          body: { method: 'CASH', deviceId: $('deviceSelect').value || undefined },
+          body: {
+            method: 'CASH',
+            deviceId: $('deviceSelect').value || undefined,
+            expectedTotalPaise: o.totalPaise,
+          },
         });
+        draft.upiArrived = false;
         showPostActionPrint(`Settled #${o.orderNumber}!`, 'order', o.orderId, true);
-        await refreshAll();
+        await refreshLiveViews();
       });
       primaryRow.appendChild(el('label', {}, [upiCb, ' UPI arrived']));
       addBig('UPI received', '', async () => {
@@ -402,20 +493,37 @@
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
           method: 'POST',
           headers: { 'Idempotency-Key': upiKey },
-          body: { method: 'UPI', upiConfirmed: true, deviceId: $('deviceSelect').value || undefined },
+          body: {
+            method: 'UPI',
+            upiConfirmed: true,
+            deviceId: $('deviceSelect').value || undefined,
+            expectedTotalPaise: o.totalPaise,
+          },
         });
+        draft.upiArrived = false;
         showPostActionPrint(`Settled #${o.orderNumber} (UPI)!`, 'order', o.orderId, true);
-        await refreshAll();
+        await refreshLiveViews();
       });
     } else if (o.orderStatus === 'READY') {
       addBig('Complete', 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/complete`, { method: 'POST' });
-        await refreshAll();
+        await refreshLiveViews();
       });
     }
 
-    const splitAmt = el('input', { type: 'number', step: '0.01', placeholder: 'Split Rs' });
+    const splitAmt = el('input', { type: 'number', step: '0.01', placeholder: 'Split Rs', value: draft.splitAmt });
+    splitAmt.addEventListener('input', () => { draft.splitAmt = splitAmt.value; });
     const splitMethod = el('select', {}, [el('option', { value: 'CASH', text: 'CASH' }), el('option', { value: 'UPI', text: 'UPI' })]);
+    splitMethod.value = draft.splitMethod;
+    const splitUpiCb = el('input', { type: 'checkbox' });
+    splitUpiCb.checked = draft.splitUpiConfirmed;
+    splitUpiCb.addEventListener('change', () => { draft.splitUpiConfirmed = splitUpiCb.checked; });
+    const splitUpiWrap = el('label', { class: splitMethod.value === 'UPI' ? '' : 'hidden' }, [splitUpiCb, ' Money arrived']);
+    splitMethod.addEventListener('change', () => {
+      draft.splitMethod = splitMethod.value;
+      splitUpiWrap.className = splitMethod.value === 'UPI' ? '' : 'hidden';
+    });
+
     const more = el('details', { class: 'more-box' }, [
       el('summary', { text: 'More' }),
       el('div', { class: 'row' }, [
@@ -425,8 +533,12 @@
       !isDineIn ? el('div', { class: 'row' }, [
         splitMethod,
         splitAmt,
+        splitUpiWrap,
         el('button', { text: 'Split pay', onclick: async () => {
           try {
+            if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
+              throw new Error('Tick "Money arrived" to confirm UPI split payment.');
+            }
             await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
               method: 'POST',
               headers: { 'Idempotency-Key': uuid() },
@@ -434,28 +546,36 @@
                 method: splitMethod.value,
                 upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
                 amountPaise: parseRupeesToPaise(splitAmt.value),
+                expectedTotalPaise: o.totalPaise,
                 deviceId: $('deviceSelect').value || undefined,
               },
             });
-            await refreshAll();
-          } catch (e) { showStatus($('status'), e.message, 'err'); }
+            draft.splitAmt = '';
+            draft.splitUpiConfirmed = false;
+            await refreshLiveViews();
+          } catch (e) { handleActionError(e); }
         } }),
         el('button', { text: 'Discount (10%)', onclick: async () => {
           try {
             const reason = window.prompt('Discount reason:') || '';
             await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/discount`, { method: 'POST', body: { discountType: 'PERCENT_BPS', discountValue: 1000, reason } });
-            await refreshAll();
-          } catch (e) { showStatus($('status'), e.message, 'err'); }
+            await refreshLiveViews();
+          } catch (e) { handleActionError(e); }
         } }),
         el('button', { class: 'danger', text: 'Waive', onclick: async () => {
           try {
             const reason = window.prompt('Waive reason (Manager/Owner only):') || '';
             await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/waive`, { method: 'POST', body: { reason } });
-            await refreshAll();
-          } catch (e) { showStatus($('status'), e.message, 'err'); }
+            await refreshLiveViews();
+          } catch (e) { handleActionError(e); }
         } }),
       ]) : el('div', { class: 'muted', text: 'Dine-in order — settle/discount/waive from Tables grid above.' }),
     ]);
+    more.open = openOrderMoreIds.has(o.orderId);
+    more.addEventListener('toggle', () => {
+      if (more.open) openOrderMoreIds.add(o.orderId);
+      else openOrderMoreIds.delete(o.orderId);
+    });
 
     return el('div', { class: 'card' }, [
       el('div', {}, [
@@ -494,9 +614,38 @@
     if (prev) sel.value = prev;
   }
 
+  // Updates ONLY live tables & orders without touching cart, typed inputs, or open panels!
+  async function refreshLiveViews() {
+    await Promise.all([refreshTables(), refreshOrders()]);
+  }
+
   async function refreshAll() {
     await refreshDevices();
     await Promise.all([refreshTables(), refreshOrders(), refreshMenu()]);
+  }
+
+  function scheduleLiveRefresh() {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => {
+      refreshLiveViews().catch(() => {});
+    }, 200);
+  }
+
+  async function startLiveStream() {
+    try {
+      const snap = await api('/api/v1/staff/kitchen/snapshot');
+      lastEventId = snap.lastEventId || '';
+    } catch {
+      lastEventId = '';
+    }
+    if (sse) sse.close();
+    sse = new EventSource(`/api/v1/staff/kitchen/stream?lastEventId=${encodeURIComponent(lastEventId)}`);
+    sse.addEventListener('order_status', () => {
+      scheduleLiveRefresh();
+    });
+    sse.onerror = () => {
+      // Browser auto-reconnects; never wipe UI state.
+    };
   }
 
   async function onAuthenticated(me) {
@@ -506,6 +655,7 @@
     const cafeData = await api('/api/v1/staff/cafe');
     currentCafeSlug = cafeData.cafe.slug;
     await refreshAll();
+    await startLiveStream();
   }
 
   $('loginBtn').addEventListener('click', withBusy($('loginBtn'), async () => {
@@ -542,6 +692,8 @@
   }));
 
   $('logoutBtn').addEventListener('click', async () => {
+    if (sse) sse.close();
+    if (refreshTimer) clearTimeout(refreshTimer);
     await api('/api/v1/auth/staff/logout', { method: 'POST' }).catch(() => {});
     location.reload();
   });

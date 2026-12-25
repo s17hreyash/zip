@@ -1149,12 +1149,71 @@ export interface CreateCounterOrderInput {
   customerNote?: string | undefined;
 }
 
+function computeCanonicalCounterOrderHash(input: {
+  createdByUserId: string;
+  deviceId?: string | undefined;
+  customerPhoneNormalized?: string | undefined;
+  customerName?: string | undefined;
+  customerNote?: string | undefined;
+  items: OrderItemRequestInput[];
+}): string {
+  const canonicalItems = [...input.items]
+    .map((it) => ({
+      menuItemId: it.menuItemId,
+      quantity: it.quantity,
+      modifierOptionIds: [...new Set(it.modifierOptionIds)].sort(),
+      itemNote: it.itemNote?.trim() || '',
+    }))
+    .sort((a, b) =>
+      `${a.menuItemId}:${a.modifierOptionIds.join(',')}:${a.itemNote}`.localeCompare(
+        `${b.menuItemId}:${b.modifierOptionIds.join(',')}:${b.itemNote}`,
+      ),
+    );
+  return hashToken(
+    JSON.stringify({
+      createdByUserId: input.createdByUserId,
+      deviceId: input.deviceId ?? '',
+      customerPhone: input.customerPhoneNormalized ?? '',
+      customerName: input.customerName?.trim() ?? '',
+      customerNote: input.customerNote?.trim() ?? '',
+      items: canonicalItems,
+    }),
+  );
+}
+
 export async function createCounterOrder(
   prisma: PrismaClient,
   auth: StaffAuthContext,
   includeCustomerPhone: boolean,
   input: CreateCounterOrderInput,
 ) {
+  const normalizedPhone = input.customerPhone ? normalizePhone(input.customerPhone) : undefined;
+  const requestHash = computeCanonicalCounterOrderHash({
+    createdByUserId: auth.userId,
+    deviceId: input.deviceId,
+    customerPhoneNormalized: normalizedPhone,
+    customerName: input.customerName,
+    customerNote: input.customerNote,
+    items: input.items,
+  });
+
+  const handleReplay = (existing: StaffOrderRow) => {
+    if (
+      existing.idempotencyRequestHash !== null &&
+      existing.idempotencyRequestHash !== requestHash
+    ) {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'This Idempotency-Key was already used for a different counter order.',
+      );
+    }
+    return {
+      statusCode: 200 as const,
+      data: { ...serializeStaffOrder(existing, includeCustomerPhone), replayed: true },
+    };
+  };
+
   const existingReplay = await prisma.order.findUnique({
     where: {
       cafeId_idempotencyKey: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
@@ -1162,10 +1221,7 @@ export async function createCounterOrder(
     include: STAFF_ORDER_INCLUDE,
   });
   if (existingReplay) {
-    return {
-      statusCode: 200 as const,
-      data: { ...serializeStaffOrder(existingReplay, includeCustomerPhone), replayed: true },
-    };
+    return handleReplay(existingReplay);
   }
 
   try {
@@ -1178,8 +1234,8 @@ export async function createCounterOrder(
       const now = new Date();
 
       let customerId: string | null = null;
-      if (input.customerPhone) {
-        const phoneNormalized = normalizePhone(input.customerPhone);
+      if (normalizedPhone) {
+        const phoneNormalized = normalizedPhone;
         const existingCust = await tx.customer.findFirst({
           where: {
             cafeId: cafe.id,
@@ -1257,6 +1313,7 @@ export async function createCounterOrder(
           originDeviceId: deviceId,
           menuVersionId: latestMenu.id,
           idempotencyKey: input.idempotencyKey,
+          idempotencyRequestHash: requestHash,
           receiptQrTokenHash,
           subtotalPaise: pricing.subtotalPaise,
           taxTotalPaise: pricing.taxTotalPaise,
@@ -1304,10 +1361,7 @@ export async function createCounterOrder(
         include: STAFF_ORDER_INCLUDE,
       });
       if (winner) {
-        return {
-          statusCode: 200 as const,
-          data: { ...serializeStaffOrder(winner, includeCustomerPhone), replayed: true },
-        };
+        return handleReplay(winner);
       }
     }
     throw err;

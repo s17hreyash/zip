@@ -378,6 +378,8 @@ export async function registerBillingRoutes(
           upiReference: z.string().trim().max(64).optional(),
           deviceId: uuidSchema.optional(),
           amountPaise: z.number().int().positive().max(100_000_000).optional(),
+          expectedTotalPaise: z.number().int().min(0).max(100_000_000).optional(),
+          expectedRemainingPaise: z.number().int().min(0).max(100_000_000).optional(),
         })
         .strict()
         .safeParse(req.body);
@@ -405,6 +407,8 @@ export async function registerBillingRoutes(
           upiReference: z.string().trim().max(64).optional(),
           deviceId: uuidSchema.optional(),
           amountPaise: z.number().int().positive().max(100_000_000).optional(),
+          expectedTotalPaise: z.number().int().min(0).max(100_000_000).optional(),
+          expectedRemainingPaise: z.number().int().min(0).max(100_000_000).optional(),
         })
         .strict()
         .safeParse(req.body);
