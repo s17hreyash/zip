@@ -350,18 +350,29 @@ async function insertOrderItems(
 /**
  * Serializes opening/reusing a TableSession by locking the CafeTable row FOR UPDATE
  * BEFORE querying for an active session. Prevents P2002 unique violations inside an
- * active PostgreSQL transaction (which would otherwise abort the entire transaction!).
+ * active PostgreSQL transaction.
+ *
+ * If the existing open session has ALREADY been invoiced, it is closed with
+ * NEW_SESSION_REPLACED (remaining payable!) and a brand-new session is created so
+ * subsequent orders (including simultaneous ones) share the new session cleanly.
  */
 async function getOrOpenTableSession(tx: TxClient, cafeId: string, tableId: string, now: Date) {
   await tx.$queryRaw`SELECT id FROM cafe_tables WHERE id = ${tableId}::uuid AND cafe_id = ${cafeId}::uuid FOR UPDATE`;
 
   const existing = await tx.tableSession.findFirst({
     where: { cafeId, tableId, closedAt: null },
+    include: { invoices: { select: { id: true }, take: 1 } },
   });
   if (existing) {
-    return tx.tableSession.update({
+    if (existing.invoices.length === 0) {
+      return tx.tableSession.update({
+        where: { id: existing.id },
+        data: { lastActivityAt: now },
+      });
+    }
+    await tx.tableSession.update({
       where: { id: existing.id },
-      data: { lastActivityAt: now },
+      data: { closedAt: now, closedReason: 'NEW_SESSION_REPLACED' },
     });
   }
   return tx.tableSession.create({
@@ -372,6 +383,231 @@ async function getOrOpenTableSession(tx: TxClient, cafeId: string, tableId: stri
       lastActivityAt: now,
     },
   });
+}
+
+async function assertOrderNotInvoiced(
+  tx: TxClient,
+  cafeId: string,
+  orderId: string,
+  tableSessionId: string | null,
+): Promise<void> {
+  const standaloneInvoice = await tx.invoice.findFirst({
+    where: { cafeId, orderId },
+    select: { id: true, invoiceNumber: true },
+  });
+  if (standaloneInvoice) {
+    throw new AppError(
+      409,
+      'INVOICED_ORDER_CANNOT_BE_CANCELLED',
+      'This order has already been invoiced and cannot be cancelled because credit notes are not yet supported.',
+      { invoiceNumber: standaloneInvoice.invoiceNumber },
+    );
+  }
+  if (tableSessionId) {
+    const sessionInvoice = await tx.invoice.findFirst({
+      where: { cafeId, tableSessionId },
+      select: { id: true, invoiceNumber: true },
+    });
+    if (sessionInvoice) {
+      throw new AppError(
+        409,
+        'INVOICED_ORDER_CANNOT_BE_CANCELLED',
+        'This table session has already been invoiced and its orders cannot be cancelled because credit notes are not yet supported.',
+        { invoiceNumber: sessionInvoice.invoiceNumber },
+      );
+    }
+  }
+}
+
+async function resolveVoidedOrderPaymentStatus(
+  tx: TxClient,
+  cafeId: string,
+  orderId: string,
+  currentPaymentStatus: Prisma.OrderGetPayload<{ select: { paymentStatus: true } }>['paymentStatus'],
+): Promise<Prisma.OrderGetPayload<{ select: { paymentStatus: true } }>['paymentStatus']> {
+  const payments = await tx.payment.findMany({
+    where: { cafeId, orderId },
+    include: { refunds: true },
+  });
+  const paidSum = payments
+    .filter((p) => p.status === 'PAID')
+    .reduce((sum, p) => sum + p.amountPaise, 0);
+  const refundedSum = payments.reduce(
+    (sum, p) => sum + p.refunds.reduce((rs, r) => rs + r.amountPaise, 0),
+    0,
+  );
+  if (
+    currentPaymentStatus === 'PAID' ||
+    currentPaymentStatus === 'PARTIALLY_PAID' ||
+    paidSum > refundedSum
+  ) {
+    return 'REFUND_PENDING';
+  }
+  if (currentPaymentStatus === 'UNPAID') {
+    return 'VOIDED';
+  }
+  return currentPaymentStatus;
+}
+
+/**
+ * Reconciles a table session's discount & paymentStatus whenever one of its orders
+ * transitions to CANCELLED, REJECTED, or EXPIRED so the session never retains an
+ * invalid FLAT_PAISE discount > remaining subtotal that would block billing!
+ */
+async function reconcileTableSessionAfterOrderVoid(
+  tx: TxClient,
+  cafeId: string,
+  tableSessionId: string,
+  actor: { userId?: string | null; role?: string | null; reason: string },
+): Promise<void> {
+  await tx.$queryRaw`SELECT id FROM table_sessions WHERE id = ${tableSessionId}::uuid AND cafe_id = ${cafeId}::uuid FOR UPDATE`;
+  const session = await tx.tableSession.findUniqueOrThrow({
+    where: { id: tableSessionId },
+    include: {
+      orders: { include: { items: true } },
+      payments: { include: { refunds: true } },
+    },
+  });
+
+  const activeOrders = session.orders.filter(
+    (o) => !['CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.orderStatus),
+  );
+  const activeSubtotal = activeOrders.reduce(
+    (sum, o) =>
+      sum +
+      o.items.reduce(
+        (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+        0,
+      ),
+    0,
+  );
+
+  let nextDiscountType = session.discountType;
+  let nextDiscountValue = session.discountValue;
+  let nextDiscountPaise = session.discountPaise;
+  let nextDiscountReason = session.discountReason;
+  let nextDiscountBy = session.discountAppliedByUserId;
+  let discountChanged = false;
+
+  if (activeOrders.length === 0 || activeSubtotal === 0) {
+    if (session.discountPaise > 0 || session.discountType !== null) {
+      discountChanged = true;
+    }
+    nextDiscountType = null;
+    nextDiscountValue = null;
+    nextDiscountPaise = 0;
+    nextDiscountReason = null;
+    nextDiscountBy = null;
+  } else if (session.discountType === 'FLAT_PAISE') {
+    const rawVal = session.discountValue ?? 0;
+    if (rawVal > activeSubtotal) {
+      nextDiscountValue = activeSubtotal;
+      nextDiscountPaise = activeSubtotal;
+      discountChanged = true;
+    }
+  } else if (session.discountType === 'PERCENT_BPS') {
+    const rawVal = session.discountValue ?? 0;
+    const recomputed = Math.min(activeSubtotal, Math.round((activeSubtotal * rawVal) / 10000));
+    if (recomputed !== session.discountPaise) {
+      nextDiscountPaise = recomputed;
+      discountChanged = true;
+    }
+  }
+
+  const paidSum = session.payments
+    .filter((p) => p.status === 'PAID')
+    .reduce((sum, p) => sum + p.amountPaise, 0);
+  const waivedSum = session.payments
+    .filter((p) => p.status === 'WAIVED')
+    .reduce((sum, p) => sum + p.amountPaise, 0);
+  const refundedSum = session.payments.reduce(
+    (sum, p) => sum + p.refunds.reduce((rs, r) => rs + r.amountPaise, 0),
+    0,
+  );
+
+  const deliverySum = activeOrders.reduce((sum, o) => sum + o.deliveryFeePaise, 0);
+  const activeTax = activeOrders.reduce((sum, o) => {
+    if (activeSubtotal === 0) return sum;
+    const oBase = o.items.reduce(
+      (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+      0,
+    );
+    const ratio = oBase / activeSubtotal;
+    const netBase = Math.max(0, oBase - Math.round(nextDiscountPaise * ratio));
+    return (
+      sum +
+      o.items.reduce((tsum, i) => {
+        if (i.taxRateBpsSnapshot <= 0 || oBase <= 0) return tsum;
+        const iBase = (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity;
+        const iNet = Math.max(0, Math.round((netBase * iBase) / oBase));
+        return (
+          tsum +
+          (o.taxPricingModeSnapshot === 'EXCLUSIVE'
+            ? Math.round((iNet * i.taxRateBpsSnapshot) / 10000)
+            : 0)
+        );
+      }, 0)
+    );
+  }, 0);
+  const netSessionTotal = Math.max(0, activeSubtotal - nextDiscountPaise + activeTax + deliverySum);
+
+  let nextPaymentStatus = session.paymentStatus;
+  if (session.payments.some((p) => p.status === 'REFUND_PENDING')) {
+    nextPaymentStatus = 'REFUND_PENDING';
+  } else if (paidSum > 0 && refundedSum >= paidSum) {
+    nextPaymentStatus = 'REFUNDED';
+  } else if (activeOrders.length === 0) {
+    nextPaymentStatus = paidSum > refundedSum ? 'REFUND_PENDING' : 'VOIDED';
+  } else if (paidSum > netSessionTotal && paidSum > refundedSum) {
+    nextPaymentStatus = 'REFUND_PENDING';
+  } else if (paidSum >= netSessionTotal) {
+    nextPaymentStatus = 'PAID';
+  } else if (paidSum + waivedSum >= netSessionTotal && waivedSum > 0) {
+    nextPaymentStatus = 'WAIVED';
+  } else if (paidSum > 0) {
+    nextPaymentStatus = 'PARTIALLY_PAID';
+  }
+
+  await tx.tableSession.update({
+    where: { id: session.id },
+    data: {
+      discountType: nextDiscountType,
+      discountValue: nextDiscountValue,
+      discountPaise: nextDiscountPaise,
+      discountReason: nextDiscountReason,
+      discountAppliedByUserId: nextDiscountBy,
+      paymentStatus: nextPaymentStatus,
+      lastActivityAt: new Date(),
+    },
+  });
+
+  if (activeOrders.length > 0) {
+    await tx.order.updateMany({
+      where: {
+        cafeId,
+        tableSessionId: session.id,
+        orderStatus: { notIn: ['CANCELLED', 'REJECTED', 'EXPIRED'] },
+      },
+      data: { paymentStatus: nextPaymentStatus },
+    });
+  }
+
+  if (discountChanged) {
+    await writeAuditLog(tx, {
+      cafeId,
+      actorUserId: actor.userId ?? null,
+      actorRole: actor.role ?? null,
+      action: 'table_session.discount_adjusted_on_cancel',
+      entityType: 'table_session',
+      entityId: session.id,
+      reason: actor.reason,
+      metadata: {
+        beforeDiscountPaise: session.discountPaise,
+        afterDiscountPaise: nextDiscountPaise,
+        remainingActiveSubtotalPaise: activeSubtotal,
+      },
+    });
+  }
 }
 
 async function validateArrivalWindow(
@@ -1134,12 +1370,20 @@ export async function cancelOrderByCustomer(
         `Order cannot be cancelled by customer once in ${locked.orderStatus}.`,
       );
     }
+    await assertOrderNotInvoiced(tx, locked.cafeId, locked.id, locked.tableSessionId);
+
+    const nextPaymentStatus =
+      locked.tableSessionId === null
+        ? await resolveVoidedOrderPaymentStatus(tx, locked.cafeId, locked.id, locked.paymentStatus)
+        : locked.paymentStatus === 'UNPAID'
+          ? 'VOIDED'
+          : locked.paymentStatus;
 
     const updated = await tx.order.update({
       where: { id: locked.id },
       data: {
         orderStatus: 'CANCELLED',
-        paymentStatus: locked.paymentStatus === 'UNPAID' ? 'VOIDED' : locked.paymentStatus,
+        paymentStatus: nextPaymentStatus,
         cancelRejectReason: 'CUSTOMER_CANCELLED',
         cancelRejectNote: note?.trim() || null,
       },
@@ -1156,6 +1400,12 @@ export async function cancelOrderByCustomer(
         reason: note?.trim() || 'CUSTOMER_CANCELLED',
       },
     });
+
+    if (locked.tableSessionId) {
+      await reconcileTableSessionAfterOrderVoid(tx, locked.cafeId, locked.tableSessionId, {
+        reason: note?.trim() || 'CUSTOMER_CANCELLED',
+      });
+    }
 
     return serializePublicOrder(updated);
   });
@@ -1326,12 +1576,20 @@ export async function rejectOrder(
   return prisma.$transaction(async (tx) => {
     const locked = await lockStaffOrder(tx, auth.activeCafeId, orderId);
     assertTransitionAllowed(locked.orderStatus, 'REJECTED', locked.channel);
+    await assertOrderNotInvoiced(tx, locked.cafeId, locked.id, locked.tableSessionId);
+
+    const nextPaymentStatus =
+      locked.tableSessionId === null
+        ? await resolveVoidedOrderPaymentStatus(tx, locked.cafeId, locked.id, locked.paymentStatus)
+        : locked.paymentStatus === 'UNPAID'
+          ? 'VOIDED'
+          : locked.paymentStatus;
 
     const updated = await tx.order.update({
       where: { id: locked.id },
       data: {
         orderStatus: 'REJECTED',
-        paymentStatus: locked.paymentStatus === 'UNPAID' ? 'VOIDED' : locked.paymentStatus,
+        paymentStatus: nextPaymentStatus,
         cancelRejectReason: reason,
         cancelRejectNote: note?.trim() || null,
       },
@@ -1349,6 +1607,14 @@ export async function rejectOrder(
         reason: note?.trim() || reason,
       },
     });
+
+    if (locked.tableSessionId) {
+      await reconcileTableSessionAfterOrderVoid(tx, locked.cafeId, locked.tableSessionId, {
+        userId: auth.userId,
+        role: auth.role,
+        reason: note?.trim() || reason,
+      });
+    }
 
     return serializeStaffOrder(updated, includeCustomerPhone);
   });
@@ -1410,6 +1676,7 @@ export async function cancelOrderByStaff(
   return prisma.$transaction(async (tx) => {
     const locked = await lockStaffOrder(tx, auth.activeCafeId, orderId);
     assertTransitionAllowed(locked.orderStatus, 'CANCELLED', locked.channel);
+    await assertOrderNotInvoiced(tx, locked.cafeId, locked.id, locked.tableSessionId);
 
     if (locked.preArrivalDetail) {
       await tx.preArrivalDetail.update({
@@ -1418,11 +1685,18 @@ export async function cancelOrderByStaff(
       });
     }
 
+    const nextPaymentStatus =
+      locked.tableSessionId === null
+        ? await resolveVoidedOrderPaymentStatus(tx, locked.cafeId, locked.id, locked.paymentStatus)
+        : locked.paymentStatus === 'UNPAID'
+          ? 'VOIDED'
+          : locked.paymentStatus;
+
     const updated = await tx.order.update({
       where: { id: locked.id },
       data: {
         orderStatus: 'CANCELLED',
-        paymentStatus: locked.paymentStatus === 'UNPAID' ? 'VOIDED' : locked.paymentStatus,
+        paymentStatus: nextPaymentStatus,
         cancelRejectReason: reason,
         cancelRejectNote: note.trim(),
       },
@@ -1454,6 +1728,14 @@ export async function cancelOrderByStaff(
         cancelRejectReason: reason,
       },
     });
+
+    if (locked.tableSessionId) {
+      await reconcileTableSessionAfterOrderVoid(tx, locked.cafeId, locked.tableSessionId, {
+        userId: auth.userId,
+        role: auth.role,
+        reason: note.trim(),
+      });
+    }
 
     return serializeStaffOrder(updated, includeCustomerPhone);
   });
@@ -1508,9 +1790,9 @@ export async function runOrderAckExpiry(
 ): Promise<number> {
   return prisma.$transaction(async (tx) => {
     const due = await tx.$queryRaw<
-      Array<{ id: string; cafe_id: string; payment_status: string }>
+      Array<{ id: string; cafe_id: string; payment_status: string; table_session_id: string | null }>
     >`
-      SELECT id, cafe_id, payment_status
+      SELECT id, cafe_id, payment_status, table_session_id
       FROM orders
       WHERE order_status = 'PENDING_ACK'
         AND ack_deadline_at IS NOT NULL
@@ -1521,11 +1803,23 @@ export async function runOrderAckExpiry(
     `;
 
     for (const row of due) {
+      const nextPaymentStatus =
+        row.table_session_id === null
+          ? await resolveVoidedOrderPaymentStatus(
+              tx,
+              row.cafe_id,
+              row.id,
+              row.payment_status as Prisma.OrderGetPayload<{ select: { paymentStatus: true } }>['paymentStatus'],
+            )
+          : row.payment_status === 'UNPAID'
+            ? 'VOIDED'
+            : (row.payment_status as Prisma.OrderGetPayload<{ select: { paymentStatus: true } }>['paymentStatus']);
+
       await tx.order.update({
         where: { id: row.id },
         data: {
           orderStatus: 'EXPIRED',
-          ...(row.payment_status === 'UNPAID' ? { paymentStatus: 'VOIDED' } : {}),
+          paymentStatus: nextPaymentStatus,
           cancelRejectReason: 'CAFE_DEVICE_NO_ACK',
         },
       });
@@ -1543,6 +1837,11 @@ export async function runOrderAckExpiry(
           reason: 'CAFE_DEVICE_NO_ACK',
         },
       });
+      if (row.table_session_id) {
+        await reconcileTableSessionAfterOrderVoid(tx, row.cafe_id, row.table_session_id, {
+          reason: 'CAFE_DEVICE_NO_ACK',
+        });
+      }
     }
     return due.length;
   });
@@ -1558,9 +1857,9 @@ export async function runUnacceptedOrderExpiry(
 ): Promise<number> {
   return prisma.$transaction(async (tx) => {
     const due = await tx.$queryRaw<
-      Array<{ id: string; cafe_id: string; payment_status: string }>
+      Array<{ id: string; cafe_id: string; payment_status: string; table_session_id: string | null }>
     >`
-      SELECT o.id, o.cafe_id, o.payment_status
+      SELECT o.id, o.cafe_id, o.payment_status, o.table_session_id
       FROM orders o
       LEFT JOIN cafe_settings cs ON cs.cafe_id = o.cafe_id
       WHERE o.order_status = 'PENDING_ACCEPTANCE'
@@ -1571,11 +1870,23 @@ export async function runUnacceptedOrderExpiry(
     `;
 
     for (const row of due) {
+      const nextPaymentStatus =
+        row.table_session_id === null
+          ? await resolveVoidedOrderPaymentStatus(
+              tx,
+              row.cafe_id,
+              row.id,
+              row.payment_status as Prisma.OrderGetPayload<{ select: { paymentStatus: true } }>['paymentStatus'],
+            )
+          : row.payment_status === 'UNPAID'
+            ? 'VOIDED'
+            : (row.payment_status as Prisma.OrderGetPayload<{ select: { paymentStatus: true } }>['paymentStatus']);
+
       await tx.order.update({
         where: { id: row.id },
         data: {
           orderStatus: 'EXPIRED',
-          ...(row.payment_status === 'UNPAID' ? { paymentStatus: 'VOIDED' } : {}),
+          paymentStatus: nextPaymentStatus,
           cancelRejectReason: 'ACCEPTANCE_TIMEOUT',
           cancelRejectNote: 'ACCEPTANCE_SLA_EXPIRED',
         },
@@ -1594,6 +1905,11 @@ export async function runUnacceptedOrderExpiry(
           reason: 'ACCEPTANCE_TIMEOUT',
         },
       });
+      if (row.table_session_id) {
+        await reconcileTableSessionAfterOrderVoid(tx, row.cafe_id, row.table_session_id, {
+          reason: 'ACCEPTANCE_TIMEOUT',
+        });
+      }
     }
     return due.length;
   });

@@ -1440,6 +1440,13 @@ export async function issueOrderInvoice(
         `Cannot issue invoice for an order in status ${order.orderStatus}.`,
       );
     }
+    if (order.orderStatus === 'PENDING_ACK' || order.orderStatus === 'PENDING_ACCEPTANCE') {
+      throw new AppError(
+        409,
+        'ORDER_NOT_ACCEPTED',
+        `Cannot issue invoice before order is accepted (current status: ${order.orderStatus}).`,
+      );
+    }
 
     const cafe = await tx.cafe.findUniqueOrThrow({
       where: { id: auth.activeCafeId },
@@ -1524,6 +1531,16 @@ export async function issueTableSessionInvoice(
     const totals = computeTableSessionTotals(session);
     if (totals.activeOrders.length === 0) {
       throw new AppError(422, 'NO_BILLABLE_ORDERS', 'Table session has no billable orders.');
+    }
+    const hasUnaccepted = totals.activeOrders.some(
+      (o) => o.orderStatus === 'PENDING_ACK' || o.orderStatus === 'PENDING_ACCEPTANCE',
+    );
+    if (hasUnaccepted) {
+      throw new AppError(
+        409,
+        'ORDER_NOT_ACCEPTED',
+        'Cannot issue table session invoice while orders are pending acknowledgement or acceptance.',
+      );
     }
 
     const cafe = await tx.cafe.findUniqueOrThrow({
@@ -1756,7 +1773,12 @@ async function computeDayEndFigures(
         businessDate,
         orderStatus: 'COMPLETED',
       },
-      select: { totalPaise: true, taxTotalPaise: true },
+      select: {
+        id: true,
+        tableSessionId: true,
+        totalPaise: true,
+        taxTotalPaise: true,
+      },
     }),
     tx.priceMismatchFlag.count({
       where: { cafeId, acknowledgedAt: null },
@@ -1799,8 +1821,46 @@ async function computeDayEndFigures(
   const expectedUpiPaise = upiPaid - upiRefunded;
   const totalRefundsPaise = cashRefunded + upiRefunded;
   const totalWaivedPaise = waivedPayments.reduce((sum, p) => sum + p.amountPaise, 0);
-  const totalSalesPaise = completedOrders.reduce((sum, o) => sum + BigInt(o.totalPaise), 0n);
-  const totalTaxPaise = completedOrders.reduce((sum, o) => sum + BigInt(o.taxTotalPaise), 0n);
+  const standaloneCompleted = completedOrders.filter((o) => o.tableSessionId === null);
+  let totalSalesPaise = standaloneCompleted.reduce((sum, o) => sum + BigInt(o.totalPaise), 0n);
+  let totalTaxPaise = standaloneCompleted.reduce((sum, o) => sum + BigInt(o.taxTotalPaise), 0n);
+
+  const sessionIds = [
+    ...new Set(
+      completedOrders.map((o) => o.tableSessionId).filter((id): id is string => id !== null),
+    ),
+  ];
+  if (sessionIds.length > 0) {
+    const completedIdsSet = new Set(completedOrders.map((o) => o.id));
+    const sessions = await tx.tableSession.findMany({
+      where: { cafeId, id: { in: sessionIds } },
+      include: { orders: { include: { items: true } } },
+    });
+    for (const s of sessions) {
+      const completedInSession = s.orders.filter((o) => completedIdsSet.has(o.id));
+      if (completedInSession.length === 0) continue;
+      const completedSubtotal = completedInSession.reduce(
+        (sum, o) =>
+          sum +
+          o.items.reduce(
+            (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+            0,
+          ),
+        0,
+      );
+      const effectiveDiscountValue =
+        s.discountType === 'FLAT_PAISE'
+          ? Math.min(s.discountValue ?? 0, completedSubtotal)
+          : (s.discountValue ?? 0);
+      const totals = computeTableSessionTotals({
+        discountType: s.discountType,
+        discountValue: effectiveDiscountValue,
+        orders: completedInSession,
+      });
+      totalSalesPaise += BigInt(totals.totalPaise);
+      totalTaxPaise += BigInt(totals.taxTotalPaise);
+    }
+  }
 
   return {
     businessDate: businessDateStr,

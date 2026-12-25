@@ -360,6 +360,10 @@ describe('M6 — Payments, Split Payments, Discounts, Waive, Refunds, 16-Char In
 
       const o1Id = t1.json().data.orderId as string;
       const o2Id = t2.json().data.orderId as string;
+      await app.inject({ method: 'POST', url: `/api/v1/staff/orders/${o1Id}/ack`, headers: { origin: ORIGIN }, cookies: { zip_staff: ownerCookie } });
+      await app.inject({ method: 'POST', url: `/api/v1/staff/orders/${o1Id}/accept`, headers: { origin: ORIGIN }, cookies: { zip_staff: ownerCookie } });
+      await app.inject({ method: 'POST', url: `/api/v1/staff/orders/${o2Id}/ack`, headers: { origin: ORIGIN }, cookies: { zip_staff: ownerCookie } });
+      await app.inject({ method: 'POST', url: `/api/v1/staff/orders/${o2Id}/accept`, headers: { origin: ORIGIN }, cookies: { zip_staff: ownerCookie } });
       const dbO1 = await adminPrisma.order.findUniqueOrThrow({ where: { id: o1Id } });
       const dbO2 = await adminPrisma.order.findUniqueOrThrow({ where: { id: o2Id } });
       expect(dbO1.tableSessionId).toBeTruthy();
