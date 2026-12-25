@@ -173,6 +173,66 @@ describe('M0 — Foundation (App, Env, Redaction)', () => {
     }
     expect(rawOutput).toContain('[REDACTED]');
   });
+
+  it('404 not-found logs and response body do not leak tokens or query strings', async () => {
+    let rawOutput = '';
+    const sink = new Writable({
+      write(chunk, _encoding, cb) {
+        rawOutput += chunk.toString();
+        cb();
+      },
+    });
+    const app = buildApp({
+      logger: createLogger('info', sink),
+      checkDatabaseReady: async () => true,
+    });
+
+    app.get('/api/v1/boom', async () => {
+      throw new Error(
+        'Failed loading /api/v1/public/orders/trk_err_secret_777?phone=%2B919811122233',
+      );
+    });
+
+    const missingUrls = [
+      '/api/v1/public/orders/trk_404_secret_aaa?phone=%2B919811122233',
+      '/api/v1/public/receipts/rcp_404_secret_bbb/claim?token=qs_404_ccc',
+      '/api/v1/public/demo-cafe/tables/tbl_404_secret_ddd?foo=bar',
+      '/api/v1/auth/staff/password-reset/rst_404_secret_eee?debug=1',
+    ];
+
+    const bodies: string[] = [];
+    for (const url of missingUrls) {
+      const res = await app.inject({ method: 'GET', url });
+      expect(res.statusCode).toBe(404);
+      bodies.push(res.body);
+    }
+
+    const errRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/boom?token=qs_boom_fff',
+    });
+    expect(errRes.statusCode).toBe(500);
+    bodies.push(errRes.body);
+
+    await app.close();
+
+    const combined = `${rawOutput}\n${bodies.join('\n')}`;
+    for (const leaked of [
+      'trk_404_secret_aaa',
+      'rcp_404_secret_bbb',
+      'tbl_404_secret_ddd',
+      'rst_404_secret_eee',
+      'trk_err_secret_777',
+      'qs_404_ccc',
+      'qs_boom_fff',
+      '9811122233',
+      'foo=bar',
+      'debug=1',
+      '?',
+    ]) {
+      expect(combined).not.toContain(leaked);
+    }
+  });
 });
 
 describe('M0 — PostgreSQL Integration & DB Constraints', () => {
