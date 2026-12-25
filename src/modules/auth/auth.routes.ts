@@ -79,7 +79,20 @@ export async function registerAuthRoutes(
     '/api/v1/auth/staff/login',
     {
       config: {
-        rateLimit: { max: 10, timeWindow: '1 minute' },
+        rateLimit: {
+          hook: 'preValidation', // req.body must be parsed so keyGenerator can read identifier!
+          max: 10,
+          timeWindow: '1 minute',
+          // Scope login limits by (IP + account) so one mistyping user does not lock out the whole cafe Wi-Fi.
+          keyGenerator: (req) => {
+            const body = req.body as { identifier?: unknown } | undefined;
+            const ident =
+              typeof body?.identifier === 'string'
+                ? body.identifier.trim().toLowerCase().slice(0, 120)
+                : 'unknown';
+            return `login:${req.ip}:${ident}`;
+          },
+        },
       },
     },
     async (req, reply) => {

@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import type { Logger } from 'pino';
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import type { AuthConfig } from './modules/auth/auth.service.js';
+import { hashToken } from './shared/crypto.js';
 import { sanitizeUrlForLog } from './shared/logger.js';
 import { buildOriginCheckHook } from './shared/origin-check.js';
 import { AppError } from './shared/types.js';
@@ -14,6 +15,7 @@ export interface AppDependencies {
   checkDatabaseReady: () => Promise<boolean>;
   prisma?: PrismaClient;
   allowedOrigins?: string[];
+  trustProxy?: boolean | string | string[];
   cookieSecure?: boolean;
   authConfig?: AuthConfig;
   enableGlobalRateLimit?: boolean;
@@ -22,6 +24,7 @@ export interface AppDependencies {
 export async function buildApp(deps: AppDependencies) {
   const app = Fastify({
     loggerInstance: deps.logger,
+    trustProxy: deps.trustProxy ?? false,
     bodyLimit: 256 * 1024, // 256 KiB defensive limit against oversized JSON payloads
   });
 
@@ -30,6 +33,22 @@ export async function buildApp(deps: AppDependencies) {
     global: deps.enableGlobalRateLimit ?? true,
     max: 120,
     timeWindow: '1 minute',
+    // Signed-in traffic is keyed by session token hash or device ID, never shared cafe Wi-Fi IP.
+    keyGenerator: (req) => {
+      const staffCookie = req.cookies['__Host-zip_staff'] ?? req.cookies['zip_staff'];
+      if (staffCookie) {
+        return `staff:${hashToken(staffCookie).slice(0, 16)}`;
+      }
+      const customerCookie = req.cookies['__Host-zip_customer'] ?? req.cookies['zip_customer'];
+      if (customerCookie) {
+        return `cust:${hashToken(customerCookie).slice(0, 16)}`;
+      }
+      const deviceHeader = req.headers['x-device-id'];
+      if (typeof deviceHeader === 'string' && deviceHeader.length > 0 && deviceHeader.length <= 64) {
+        return `device:${deviceHeader}`;
+      }
+      return `ip:${req.ip}`;
+    },
   });
 
   const allowedOrigins = deps.allowedOrigins ?? [

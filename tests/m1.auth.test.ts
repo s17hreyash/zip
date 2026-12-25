@@ -5,6 +5,7 @@ import { promisify } from 'node:util';
 import type { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
+import { updateCafeMember } from '../src/modules/auth/auth.service.js';
 import { hashPassword, hashToken } from '../src/shared/crypto.js';
 import { createPrismaClient } from '../src/shared/db.js';
 import { loadDotEnvIfPresent } from '../src/shared/env.js';
@@ -15,6 +16,7 @@ const execFileAsync = promisify(execFile);
 loadDotEnvIfPresent('.env');
 
 const testDbUrl = process.env.TEST_DATABASE_URL ?? '';
+const testAdminDbUrl = process.env.TEST_MIGRATION_DATABASE_URL ?? '';
 const ALLOWED_ORIGIN = 'http://127.0.0.1:3000';
 
 function extractCookieValue(setCookieHeader: string | string[] | undefined, name: string): string {
@@ -30,6 +32,7 @@ function extractCookieValue(setCookieHeader: string | string[] | undefined, name
 
 describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & Immutable Audit Logs', () => {
   let prisma: PrismaClient;
+  let adminPrisma: PrismaClient;
   const suffix = randomUUID().slice(0, 6);
 
   let cafeAId: string;
@@ -63,10 +66,11 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
   const createdUserIds: string[] = [];
 
   beforeAll(async () => {
-    if (!testDbUrl) {
-      throw new Error('TEST_DATABASE_URL is not set.');
+    if (!testDbUrl || !testAdminDbUrl) {
+      throw new Error('TEST_DATABASE_URL and TEST_MIGRATION_DATABASE_URL must be set.');
     }
     prisma = createPrismaClient(testDbUrl);
+    adminPrisma = createPrismaClient(testAdminDbUrl);
 
     const cafeA = await prisma.cafe.create({
       data: { slug: `m1-a-${suffix}`, name: 'M1 Cafe A', invoiceCafeCode: 'M1' },
@@ -135,32 +139,36 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
   });
 
   afterAll(async () => {
-    if (!prisma) return;
-    await prisma.passwordResetToken.deleteMany({
-      where: { userId: { in: createdUserIds } },
-    });
-    await prisma.staffSession.deleteMany({
-      where: { userId: { in: createdUserIds } },
-    });
-    await prisma.auditLog.deleteMany({
-      where: { cafeId: { in: createdCafeIds } },
-    });
-    await prisma.cafeMembership.deleteMany({
-      where: { cafeId: { in: createdCafeIds } },
-    });
-    await prisma.device.deleteMany({
-      where: { cafeId: { in: createdCafeIds } },
-    });
-    await prisma.cafeSettings.deleteMany({
-      where: { cafeId: { in: createdCafeIds } },
-    });
-    await prisma.user.deleteMany({
-      where: { id: { in: createdUserIds } },
-    });
-    await prisma.cafe.deleteMany({
-      where: { id: { in: createdCafeIds } },
-    });
-    await prisma.$disconnect();
+    if (adminPrisma) {
+      await adminPrisma.passwordResetToken.deleteMany({
+        where: { userId: { in: createdUserIds } },
+      });
+      await adminPrisma.staffSession.deleteMany({
+        where: { userId: { in: createdUserIds } },
+      });
+      await adminPrisma.auditLog.deleteMany({
+        where: { cafeId: { in: createdCafeIds } },
+      });
+      await adminPrisma.cafeMembership.deleteMany({
+        where: { cafeId: { in: createdCafeIds } },
+      });
+      await adminPrisma.device.deleteMany({
+        where: { cafeId: { in: createdCafeIds } },
+      });
+      await adminPrisma.cafeSettings.deleteMany({
+        where: { cafeId: { in: createdCafeIds } },
+      });
+      await adminPrisma.user.deleteMany({
+        where: { id: { in: createdUserIds } },
+      });
+      await adminPrisma.cafe.deleteMany({
+        where: { id: { in: createdCafeIds } },
+      });
+      await adminPrisma.$disconnect();
+    }
+    if (prisma) {
+      await prisma.$disconnect();
+    }
   });
 
   async function makeTestApp(sink?: Writable, enableGlobalRateLimit = false) {
@@ -618,7 +626,7 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
   it('restricted app DB role can INSERT/SELECT audit_logs but CANNOT UPDATE or DELETE them', async () => {
     const tempRole = `zip_audit_ro_test_${suffix}`;
     try {
-      await prisma.$executeRawUnsafe(`
+      await adminPrisma.$executeRawUnsafe(`
         DO $$
         BEGIN
           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${tempRole}') THEN
@@ -626,16 +634,16 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
           END IF;
         END $$;
       `);
-      await prisma.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${tempRole}";`);
-      await prisma.$executeRawUnsafe(
+      await adminPrisma.$executeRawUnsafe(`GRANT USAGE ON SCHEMA public TO "${tempRole}";`);
+      await adminPrisma.$executeRawUnsafe(
         `GRANT SELECT, INSERT ON TABLE audit_logs TO "${tempRole}";`,
       );
-      await prisma.$executeRawUnsafe(
+      await adminPrisma.$executeRawUnsafe(
         `GRANT USAGE, SELECT ON SEQUENCE audit_logs_id_seq TO "${tempRole}";`,
       );
 
       // INSERT + SELECT succeed under restricted role
-      const inserted = await prisma.$transaction(async (tx) => {
+      const inserted = await adminPrisma.$transaction(async (tx) => {
         await tx.$executeRawUnsafe(`SET LOCAL ROLE "${tempRole}";`);
         const row = await tx.auditLog.create({
           data: {
@@ -651,7 +659,7 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
 
       // UPDATE must fail with permission denied
       await expect(
-        prisma.$transaction(async (tx) => {
+        adminPrisma.$transaction(async (tx) => {
           await tx.$executeRawUnsafe(`SET LOCAL ROLE "${tempRole}";`);
           await tx.$executeRaw`UPDATE audit_logs SET action = 'tampered' WHERE id = ${inserted.id}`;
         }),
@@ -659,17 +667,17 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
 
       // DELETE must fail with permission denied
       await expect(
-        prisma.$transaction(async (tx) => {
+        adminPrisma.$transaction(async (tx) => {
           await tx.$executeRawUnsafe(`SET LOCAL ROLE "${tempRole}";`);
           await tx.$executeRaw`DELETE FROM audit_logs WHERE id = ${inserted.id}`;
         }),
       ).rejects.toThrow(/permission denied/i);
     } finally {
-      await prisma.auditLog.deleteMany({ where: { cafeId: cafeAId, action: 'test.immutable_check' } });
-      await prisma.$executeRawUnsafe(`REVOKE ALL ON TABLE audit_logs FROM "${tempRole}";`).catch(() => {});
-      await prisma.$executeRawUnsafe(`REVOKE ALL ON SEQUENCE audit_logs_id_seq FROM "${tempRole}";`).catch(() => {});
-      await prisma.$executeRawUnsafe(`REVOKE USAGE ON SCHEMA public FROM "${tempRole}";`).catch(() => {});
-      await prisma.$executeRawUnsafe(`DROP ROLE IF EXISTS "${tempRole}";`).catch(() => {});
+      await adminPrisma.auditLog.deleteMany({ where: { cafeId: cafeAId, action: 'test.immutable_check' } });
+      await adminPrisma.$executeRawUnsafe(`REVOKE ALL ON TABLE audit_logs FROM "${tempRole}";`).catch(() => {});
+      await adminPrisma.$executeRawUnsafe(`REVOKE ALL ON SEQUENCE audit_logs_id_seq FROM "${tempRole}";`).catch(() => {});
+      await adminPrisma.$executeRawUnsafe(`REVOKE USAGE ON SCHEMA public FROM "${tempRole}";`).catch(() => {});
+      await adminPrisma.$executeRawUnsafe(`DROP ROLE IF EXISTS "${tempRole}";`).catch(() => {});
     }
   });
 
@@ -702,6 +710,12 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
       for (const secret of [ownerAPassword, sessionCookie, resetToken, newPass, 'zip_staff=']) {
         expect(rawLogs).not.toContain(secret);
       }
+
+      // Restore managerA password for subsequent tests
+      await prisma.user.update({
+        where: { id: managerAUserId },
+        data: { passwordHash: await hashPassword(managerAPassword) },
+      });
     } finally {
       await app.close();
     }
@@ -759,5 +773,217 @@ describe('M1 — Staff Auth, Multi-Cafe RBAC, Reset Tokens, CSRF, Rate Limit & I
     );
     expect(recoverOut.stdout).toContain('Owner recovery token issued');
     expect(recoverOut.stdout).not.toContain(cliPass);
+  });
+
+  it('prevents removing the last active OWNER, including under simultaneous requests', async () => {
+    const app = await makeTestApp();
+    const localSuffix = randomUUID().slice(0, 6);
+    const email1 = `co-owner1-${localSuffix}@test.local`;
+    const email2 = `co-owner2-${localSuffix}@test.local`;
+    const pw = `CoOwner!${localSuffix}-pw`;
+    let localCafeId: string | undefined;
+    const localUsers: string[] = [];
+
+    try {
+      const cafe = await prisma.cafe.create({
+        data: { slug: `last-owner-${localSuffix}`, name: 'Last Owner Cafe', invoiceCafeCode: 'L1' },
+      });
+      localCafeId = cafe.id;
+      const hash = await hashPassword(pw);
+      const u1 = await prisma.user.create({ data: { email: email1, fullName: 'O1', passwordHash: hash } });
+      const u2 = await prisma.user.create({ data: { email: email2, fullName: 'O2', passwordHash: hash } });
+      localUsers.push(u1.id, u2.id);
+      const m1 = await prisma.cafeMembership.create({ data: { cafeId: cafe.id, userId: u1.id, role: 'OWNER' } });
+      const m2 = await prisma.cafeMembership.create({ data: { cafeId: cafe.id, userId: u2.id, role: 'OWNER' } });
+
+      // Simultaneous mutual demotion at service layer verifies the PostgreSQL FOR UPDATE row lock directly:
+      // exactly ONE succeeds and ONE throws 409 LAST_ACTIVE_OWNER_REQUIRED!
+      const [r1, r2] = await Promise.allSettled([
+        updateCafeMember(
+          prisma,
+          {
+            sessionId: randomUUID(),
+            userId: u1.id,
+            email: email1,
+            phoneNormalized: null,
+            fullName: 'O1',
+            activeCafeId: cafe.id,
+            role: 'OWNER',
+            permissionsJson: {},
+          },
+          m2.id,
+          { role: 'MANAGER' },
+        ),
+        updateCafeMember(
+          prisma,
+          {
+            sessionId: randomUUID(),
+            userId: u2.id,
+            email: email2,
+            phoneNormalized: null,
+            fullName: 'O2',
+            activeCafeId: cafe.id,
+            role: 'OWNER',
+            permissionsJson: {},
+          },
+          m1.id,
+          { isActive: false },
+        ),
+      ]);
+
+      const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+      const rejected = [r1, r2].filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+      expect(fulfilled.length).toBe(1);
+      expect(rejected.length).toBe(1);
+      expect((rejected[0]!.reason as { statusCode?: number; code?: string }).statusCode).toBe(409);
+      expect((rejected[0]!.reason as { code?: string }).code).toBe('LAST_ACTIVE_OWNER_REQUIRED');
+
+      const activeOwners = await prisma.cafeMembership.count({
+        where: { cafeId: cafe.id, role: 'OWNER', isActive: true },
+      });
+      expect(activeOwners).toBe(1);
+    } finally {
+      await app.close();
+      if (localCafeId) {
+        await adminPrisma.staffSession.deleteMany({ where: { userId: { in: localUsers } } });
+        await adminPrisma.auditLog.deleteMany({ where: { cafeId: localCafeId } });
+        await adminPrisma.cafeMembership.deleteMany({ where: { cafeId: localCafeId } });
+        await adminPrisma.user.deleteMany({ where: { id: { in: localUsers } } });
+        await adminPrisma.cafe.deleteMany({ where: { id: localCafeId } });
+      }
+    }
+  });
+
+  it('issuing or using a reset token invalidates all other tokens and rechecks multi-cafe rule on use', async () => {
+    const app = await makeTestApp();
+    try {
+      const ownerAToken = await loginAs(app, ownerAEmail, ownerAPassword);
+      const baristaToken1 = await app.inject({
+        method: 'POST',
+        url: `/api/v1/staff/members/${baristaAUserId}/password-reset-token`,
+        headers: { origin: ALLOWED_ORIGIN },
+        cookies: { zip_staff: ownerAToken },
+      });
+      expect(baristaToken1.statusCode).toBe(201);
+      const tok1 = baristaToken1.json().data.resetToken as string;
+
+      // Issuing token 2 MUST invalidate token 1 immediately.
+      const baristaToken2 = await app.inject({
+        method: 'POST',
+        url: `/api/v1/staff/members/${baristaAUserId}/password-reset-token`,
+        headers: { origin: ALLOWED_ORIGIN },
+        cookies: { zip_staff: ownerAToken },
+      });
+      expect(baristaToken2.statusCode).toBe(201);
+      const tok2 = baristaToken2.json().data.resetToken as string;
+
+      const useOldRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/staff/password-reset/confirm',
+        headers: { origin: ALLOWED_ORIGIN },
+        payload: { token: tok1, newPassword: `TryOldTok!${suffix}-99` },
+      });
+      expect(useOldRes.statusCode).toBe(400);
+
+      // Now add user to Cafe B AFTER token 2 was issued -> consuming token 2 MUST fail 403!
+      const addedB = await prisma.cafeMembership.create({
+        data: { cafeId: cafeBId, userId: baristaAUserId, role: 'BARISTA_STAFF' },
+      });
+      try {
+        const useCrossRes = await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/staff/password-reset/confirm',
+          headers: { origin: ALLOWED_ORIGIN },
+          payload: { token: tok2, newPassword: `TryCross!${suffix}-99` },
+        });
+        expect(useCrossRes.statusCode).toBe(403);
+        expect(useCrossRes.json().error.code).toBe('MULTI_CAFE_USER_RESET_FORBIDDEN');
+      } finally {
+        await prisma.cafeMembership.delete({ where: { id: addedB.id } });
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('login rate limit scopes by account+IP so one account does not lock out another on same cafe IP', async () => {
+    const app = await makeTestApp();
+    try {
+      // Exhaust login attempts for wrong account A on shared cafe IP
+      for (let i = 0; i < 11; i++) {
+        await app.inject({
+          method: 'POST',
+          url: '/api/v1/auth/staff/login',
+          headers: { origin: ALLOWED_ORIGIN },
+          payload: { identifier: `mistype-${suffix}@test.local`, password: 'WrongPassword123!' },
+        });
+      }
+      // Different valid account on the exact same cafe IP MUST still succeed!
+      const okRes = await app.inject({
+        method: 'POST',
+        url: '/api/v1/auth/staff/login',
+        headers: { origin: ALLOWED_ORIGIN },
+        payload: { identifier: ownerAEmail, password: ownerAPassword },
+      });
+      expect(okRes.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('signed-in rate limit scopes by session token rather than shared IP', async () => {
+    const app = await makeTestApp(undefined, true);
+    try {
+      const ownerToken = await loginAs(app, ownerAEmail, ownerAPassword);
+      const managerToken = await loginAs(app, managerAEmail, managerAPassword);
+
+      // Exhaust Owner's session budget (global limit 120/min)
+      for (let i = 0; i < 121; i++) {
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/auth/staff/me',
+          cookies: { zip_staff: ownerToken },
+        });
+      }
+      // Owner is now rate-limited...
+      const ownerLimited = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/staff/me',
+        cookies: { zip_staff: ownerToken },
+      });
+      expect(ownerLimited.statusCode).toBe(429);
+
+      // ...but Manager on the SAME cafe IP is NOT rate-limited!
+      const mgrOk = await app.inject({
+        method: 'GET',
+        url: '/api/v1/auth/staff/me',
+        cookies: { zip_staff: managerToken },
+      });
+      expect(mgrOk.statusCode).toBe(200);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('real zip_app runtime DB connection cannot UPDATE or DELETE audit_logs', async () => {
+    // Expects TEST_DATABASE_URL to connect as the non-superuser zip_app role!
+    const currentUser = await prisma.$queryRaw<Array<{ current_user: string }>>`SELECT current_user`;
+    expect(currentUser[0]?.current_user).toBe('zip_app');
+
+    const inserted = await prisma.auditLog.create({
+      data: {
+        cafeId: cafeAId,
+        action: 'test.real_zip_app_check',
+        entityType: 'test',
+      },
+    });
+
+    await expect(
+      prisma.$executeRaw`UPDATE audit_logs SET action = 'tampered' WHERE id = ${inserted.id}`,
+    ).rejects.toThrow(/permission denied/i);
+
+    await expect(
+      prisma.$executeRaw`DELETE FROM audit_logs WHERE id = ${inserted.id}`,
+    ).rejects.toThrow(/permission denied/i);
   });
 });

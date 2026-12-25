@@ -274,6 +274,9 @@ export async function updateCafeMember(
   input: UpdateMemberInput,
 ) {
   return prisma.$transaction(async (tx) => {
+    // Serialize concurrent owner role/deactivation changes for this cafe.
+    await tx.$queryRaw`SELECT id FROM cafes WHERE id = ${auth.activeCafeId}::uuid FOR UPDATE`;
+
     const existing = await tx.cafeMembership.findFirst({
       where: { id: membershipId, cafeId: auth.activeCafeId },
     });
@@ -283,6 +286,29 @@ export async function updateCafeMember(
 
     const roleChanged = input.role !== undefined && input.role !== existing.role;
     const deactivating = input.isActive === false && existing.isActive;
+    const removingOwner =
+      existing.role === 'OWNER' &&
+      existing.isActive &&
+      ((input.role !== undefined && input.role !== 'OWNER') || input.isActive === false);
+
+    if (removingOwner) {
+      const otherActiveOwners = await tx.cafeMembership.count({
+        where: {
+          cafeId: auth.activeCafeId,
+          role: 'OWNER',
+          isActive: true,
+          id: { not: existing.id },
+        },
+      });
+      if (otherActiveOwners === 0) {
+        throw new AppError(
+          409,
+          'LAST_ACTIVE_OWNER_REQUIRED',
+          'A cafe must always have at least one active owner.',
+        );
+      }
+    }
+
     const mustRevokeSessions = roleChanged || deactivating;
 
     const updated = await tx.cafeMembership.update({
@@ -394,6 +420,12 @@ export async function issueStaffPasswordResetToken(
   const expiresAt = new Date(Date.now() + config.resetTokenTtlMin * 60 * 1000);
 
   await prisma.$transaction(async (tx) => {
+    // Invalidate all prior unconsumed reset tokens for this user.
+    await tx.passwordResetToken.updateMany({
+      where: { userId: targetUserId, consumedAt: null },
+      data: { consumedAt: new Date() },
+    });
+
     await tx.passwordResetToken.create({
       data: {
         userId: targetUserId,
@@ -422,9 +454,9 @@ export async function issueStaffPasswordResetToken(
 }
 
 /**
- * Consumes a one-time reset token atomically, updates the Argon2id password,
- * revokes ALL active sessions for that user across all cafes, and bumps
- * pin_version on all memberships.
+ * Consumes a one-time reset token atomically, rechecks multi-cafe rule for
+ * Owner-issued tokens, invalidates all other reset tokens, updates Argon2id
+ * password, revokes ALL active sessions, and bumps pin_version.
  */
 export async function confirmPasswordReset(
   prisma: PrismaClient,
@@ -434,6 +466,8 @@ export async function confirmPasswordReset(
   const tokenHash = hashToken(rawResetToken);
   const newPasswordHash = await hashPassword(newPassword);
 
+  let blockedMultiCafeAudit: { cafeId: string; userId: string } | undefined;
+
   await prisma.$transaction(async (tx) => {
     const now = new Date();
     const tokenRow = await tx.passwordResetToken.findUnique({
@@ -442,6 +476,25 @@ export async function confirmPasswordReset(
 
     if (!tokenRow || tokenRow.consumedAt !== null || tokenRow.expiresAt <= now) {
       throw new AppError(400, 'INVALID_RESET_TOKEN', 'Reset token is invalid or expired.');
+    }
+
+    // Serialize concurrent reset attempts for this user.
+    await tx.$queryRaw`SELECT id FROM users WHERE id = ${tokenRow.userId}::uuid FOR UPDATE`;
+
+    // Recheck multi-cafe rule at consume time for Owner-issued tokens (cafeId !== null).
+    if (tokenRow.cafeId !== null) {
+      const otherActiveMembership = await tx.cafeMembership.findFirst({
+        where: {
+          userId: tokenRow.userId,
+          isActive: true,
+          cafeId: { not: tokenRow.cafeId },
+        },
+        select: { id: true },
+      });
+      if (otherActiveMembership) {
+        blockedMultiCafeAudit = { cafeId: tokenRow.cafeId, userId: tokenRow.userId };
+        return;
+      }
     }
 
     // Atomic conditional consume prevents parallel reuse of the same token.
@@ -457,6 +510,16 @@ export async function confirmPasswordReset(
     if (consumed.count !== 1) {
       throw new AppError(400, 'INVALID_RESET_TOKEN', 'Reset token is invalid or expired.');
     }
+
+    // Invalidate all other unconsumed reset tokens for this user.
+    await tx.passwordResetToken.updateMany({
+      where: {
+        userId: tokenRow.userId,
+        id: { not: tokenRow.id },
+        consumedAt: null,
+      },
+      data: { consumedAt: now },
+    });
 
     await tx.user.update({
       where: { id: tokenRow.userId },
@@ -489,4 +552,19 @@ export async function confirmPasswordReset(
       });
     }
   });
+
+  if (blockedMultiCafeAudit) {
+    await writeAuditLog(prisma, {
+      cafeId: blockedMultiCafeAudit.cafeId,
+      actorUserId: blockedMultiCafeAudit.userId,
+      action: 'staff.password_reset_confirm_blocked_multi_cafe',
+      entityType: 'user',
+      entityId: blockedMultiCafeAudit.userId,
+    });
+    throw new AppError(
+      403,
+      'MULTI_CAFE_USER_RESET_FORBIDDEN',
+      'This user belongs to another cafe. Use operator recovery or verified self-service reset instead.',
+    );
+  }
 }

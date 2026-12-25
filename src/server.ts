@@ -13,6 +13,7 @@ async function main(): Promise<void> {
     logger,
     prisma,
     allowedOrigins: env.ALLOWED_ORIGINS,
+    trustProxy: env.TRUST_PROXY,
     cookieSecure: env.COOKIE_SECURE,
     authConfig: {
       sessionTtlHours: env.SESSION_TTL_HOURS,

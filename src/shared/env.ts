@@ -15,6 +15,7 @@ const envSchema = z.object({
   ALLOWED_ORIGINS: z
     .string()
     .default('http://127.0.0.1:3000,http://localhost:3000'),
+  TRUST_PROXY: z.string().default('false'),
   SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(24),
   RESET_TOKEN_TTL_MIN: z.coerce.number().int().min(5).max(120).default(30),
   COOKIE_SECURE: z
@@ -29,9 +30,23 @@ export interface AppEnv {
   LOG_LEVEL: 'fatal' | 'error' | 'warn' | 'info' | 'debug' | 'trace' | 'silent';
   DATABASE_URL: string;
   ALLOWED_ORIGINS: string[];
+  TRUST_PROXY: boolean | string | string[];
   SESSION_TTL_HOURS: number;
   RESET_TOKEN_TTL_MIN: number;
   COOKIE_SECURE: boolean;
+}
+
+function parseTrustProxy(raw: string): boolean | string | string[] {
+  const trimmed = raw.trim();
+  if (trimmed === '' || trimmed === 'false') return false;
+  if (trimmed === 'true') return true;
+  if (trimmed.includes(',')) {
+    return trimmed
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+  }
+  return trimmed;
 }
 
 export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
@@ -58,6 +73,7 @@ export function parseEnv(rawEnv: Record<string, string | undefined>): AppEnv {
     LOG_LEVEL: data.LOG_LEVEL,
     DATABASE_URL: data.DATABASE_URL,
     ALLOWED_ORIGINS: allowedOrigins,
+    TRUST_PROXY: parseTrustProxy(data.TRUST_PROXY),
     SESSION_TTL_HOURS: data.SESSION_TTL_HOURS,
     RESET_TOKEN_TTL_MIN: data.RESET_TOKEN_TTL_MIN,
     COOKIE_SECURE: cookieSecure,
