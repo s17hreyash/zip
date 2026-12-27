@@ -2133,6 +2133,17 @@ export async function listTableSessions(
         ),
       0,
     );
+    let lastKotPrintedAtMs: number | null = null;
+    for (const o of activeOrders) {
+      for (const it of o.items) {
+        if (it.kotPrintedAt !== null && it.quantity - it.removedQuantity > 0) {
+          const ms = it.kotPrintedAt.getTime();
+          if (lastKotPrintedAtMs === null || ms > lastKotPrintedAtMs) {
+            lastKotPrintedAtMs = ms;
+          }
+        }
+      }
+    }
     const effectiveDiscVal =
       s.discountType === 'FLAT_PAISE'
         ? Math.min(s.discountValue ?? 0, subtotalPaise)
@@ -2173,30 +2184,36 @@ export async function listTableSessions(
       waivedPaise,
       remainingPaise,
       unprintedKotItemCount,
+      lastKotPrintedAt: lastKotPrintedAtMs !== null ? new Date(lastKotPrintedAtMs).toISOString() : null,
       orderCount: activeOrders.length,
       orders: activeOrders.map((o) => ({
         orderId: o.id,
         orderNumber: o.orderNumber,
         orderStatus: o.orderStatus,
         totalPaise: o.totalPaise,
-        items: o.items.map((it) => ({
-          id: it.id,
-          orderId: o.id,
-          name: it.itemNameSnapshot,
-          quantity: it.quantity,
-          removedQuantity: it.removedQuantity,
-          activeQuantity: Math.max(0, it.quantity - it.removedQuantity),
-          kotPrintedAt: it.kotPrintedAt?.toISOString() ?? null,
-          unitPricePaise: it.unitPricePaiseSnapshot,
-          modifiersTotalPaise: it.modifiersTotalPaise,
-          lineTotalPaise: it.lineTotalPaise,
-          itemNote: it.itemNote,
-          modifiers: it.modifiers.map((m) => ({
-            groupName: m.groupNameSnapshot,
-            optionName: m.optionNameSnapshot,
-            priceDeltaPaise: m.priceDeltaPaiseSnapshot,
-          })),
-        })),
+        items: o.items.map((it) => {
+          const activeQuantity = Math.max(0, it.quantity - it.removedQuantity);
+          return {
+            id: it.id,
+            orderId: o.id,
+            name: it.itemNameSnapshot,
+            quantity: activeQuantity,
+            originalQuantity: it.quantity,
+            removedQuantity: it.removedQuantity,
+            activeQuantity,
+            isCancelled: activeQuantity === 0,
+            kotPrintedAt: it.kotPrintedAt?.toISOString() ?? null,
+            unitPricePaise: it.unitPricePaiseSnapshot,
+            modifiersTotalPaise: it.modifiersTotalPaise,
+            lineTotalPaise: it.lineTotalPaise,
+            itemNote: it.itemNote,
+            modifiers: it.modifiers.map((m) => ({
+              groupName: m.groupNameSnapshot,
+              optionName: m.optionNameSnapshot,
+              priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+            })),
+          };
+        }),
       })),
       invoice: inv
         ? {
@@ -2984,6 +3001,117 @@ export async function prepareTableSessionKotPrint(
   });
 }
 
+/**
+ * Reprints ONLY the most recent printed KOT batch for a table session (marked DUPLICATE,
+ * audit logged as print.kot_reprinted), without altering kotPrintedAt or touching unprinted items.
+ * Makes failed or cancelled browser prints safely recoverable.
+ */
+export async function prepareTableSessionLastKotReprint(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  sessionId: string,
+  input: { paperWidthMm: 58 | 80 },
+) {
+  return prisma.$transaction(async (tx) => {
+    const session = await tx.tableSession.findFirst({
+      where: { id: sessionId, cafeId: auth.activeCafeId },
+      include: {
+        table: { select: { tableLabel: true, area: true } },
+        orders: {
+          include: { items: { include: { modifiers: true } } },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Table session not found.');
+    }
+
+    const cafe = await tx.cafe.findUniqueOrThrow({
+      where: { id: auth.activeCafeId },
+      select: { name: true, address: true, phone: true, gstin: true },
+    });
+
+    const activeOrders = session.orders.filter(
+      (o) => !(ACTIVE_ORDER_EXCLUDE as readonly string[]).includes(o.orderStatus),
+    );
+    const printedItems = activeOrders.flatMap((o) =>
+      o.items
+        .filter((it) => it.kotPrintedAt !== null && it.quantity - it.removedQuantity > 0)
+        .map((it) => ({
+          orderNumber: o.orderNumber,
+          kotPrintedAtMs: it.kotPrintedAt!.getTime(),
+          kotPrintedAtIso: it.kotPrintedAt!.toISOString(),
+          name: it.itemNameSnapshot,
+          quantity: it.quantity - it.removedQuantity,
+          unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
+          lineTotalPaise: it.lineTotalPaise,
+          itemNote: it.itemNote,
+          modifiers: it.modifiers.map((m) => ({
+            groupName: m.groupNameSnapshot,
+            optionName: m.optionNameSnapshot,
+            priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+          })),
+        })),
+    );
+
+    if (printedItems.length === 0) {
+      throw new AppError(
+        409,
+        'NO_PRINTED_KOT_TO_REPRINT',
+        'No previously printed kitchen ticket found for this table.',
+      );
+    }
+
+    const latestMs = Math.max(...printedItems.map((i) => i.kotPrintedAtMs));
+    const latestBatch = printedItems.filter((i) => i.kotPrintedAtMs === latestMs);
+    const now = new Date();
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'print.kot_reprinted',
+      entityType: 'table_session',
+      entityId: session.id,
+      metadata: {
+        paperWidthMm: input.paperWidthMm,
+        isDuplicate: true,
+        batchPrintedAt: new Date(latestMs).toISOString(),
+        itemCount: latestBatch.reduce((sum, i) => sum + i.quantity, 0),
+        orderNumbers: [...new Set(latestBatch.map((i) => i.orderNumber))],
+      },
+    });
+
+    return {
+      target: 'TABLE_SESSION' as const,
+      type: 'KOT' as const,
+      paperWidthMm: input.paperWidthMm,
+      isDuplicate: true,
+      billNotice: 'KITCHEN ORDER TICKET (DUPLICATE REPRINT)',
+      cafe: { name: cafe.name, address: cafe.address, phone: cafe.phone, gstin: cafe.gstin },
+      orderNumber: [...new Set(latestBatch.map((i) => i.orderNumber))].join(', '),
+      channel: 'TABLE_QR' as const,
+      tableLabel: session.table.tableLabel,
+      customerName: null,
+      customerNote: null,
+      invoiceNumber: null,
+      issuedAt: now.toISOString(),
+      paymentStatus: session.paymentStatus,
+      subtotalPaise: 0,
+      discountPaise: 0,
+      deliveryFeePaise: 0,
+      cgstPaise: 0,
+      sgstPaise: 0,
+      taxTotalPaise: 0,
+      totalPaise: 0,
+      payments: [],
+      items: latestBatch.map(({ orderNumber: _on, kotPrintedAtMs: _ms, kotPrintedAtIso: _iso, ...rest }) => rest),
+      printedAt: now.toISOString(),
+    };
+  });
+}
+
 export async function prepareTableSessionPrint(
   prisma: PrismaClient,
   auth: StaffAuthContext,
@@ -3286,6 +3414,7 @@ export async function getTablesOverview(prisma: PrismaClient, auth: StaffAuthCon
       seatedAt,
       seatedMinutes,
       unprintedKotItemCount: activeSession?.unprintedKotItemCount ?? 0,
+      hasPrintedKot: Boolean(activeSession?.lastKotPrintedAt),
       currentAmountPaise: activeSession ? activeSession.totalPaise : totalUnpaidPaise,
       totalUnpaidPaise,
       activeSession,

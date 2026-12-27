@@ -155,16 +155,23 @@ function serializeKitchenOrder(order: KitchenOrderRow, includeCustomerPhone: boo
     preparingStartedAt: order.preparingStartedAt?.toISOString() ?? null,
     readyAt: order.readyAt?.toISOString() ?? null,
     createdAt: order.createdAt.toISOString(),
-    items: order.items.map((it) => ({
-      id: it.id,
-      name: it.itemNameSnapshot,
-      quantity: it.quantity,
-      itemNote: it.itemNote,
-      modifiers: it.modifiers.map((m) => ({
-        groupName: m.groupNameSnapshot,
-        optionName: m.optionNameSnapshot,
-      })),
-    })),
+    items: order.items.map((it) => {
+      const activeQuantity = Math.max(0, it.quantity - it.removedQuantity);
+      return {
+        id: it.id,
+        name: it.itemNameSnapshot,
+        quantity: activeQuantity,
+        originalQuantity: it.quantity,
+        removedQuantity: it.removedQuantity,
+        activeQuantity,
+        isCancelled: activeQuantity === 0,
+        itemNote: it.itemNote,
+        modifiers: it.modifiers.map((m) => ({
+          groupName: m.groupNameSnapshot,
+          optionName: m.optionNameSnapshot,
+        })),
+      };
+    }),
     ...(order.preArrivalDetail
       ? {
           preArrival: {

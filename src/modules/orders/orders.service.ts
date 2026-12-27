@@ -373,7 +373,7 @@ async function getOrOpenTableSession(tx: TxClient, cafeId: string, tableId: stri
     if (existing.invoices.length === 0) {
       return tx.tableSession.update({
         where: { id: existing.id },
-        data: { lastActivityAt: now },
+        data: { lastActivityAt: now, billPrintedAt: null },
       });
     }
     await tx.tableSession.update({
@@ -588,6 +588,7 @@ async function reconcileTableSessionAfterOrderVoid(
       discountReason: nextDiscountReason,
       discountAppliedByUserId: nextDiscountBy,
       paymentStatus: nextPaymentStatus,
+      billPrintedAt: null,
       lastActivityAt: new Date(),
     },
   });
@@ -731,23 +732,30 @@ function serializePublicOrder(
     completedAt: order.completedAt?.toISOString() ?? null,
     cancelRejectReason: order.cancelRejectReason,
     createdAt: order.createdAt.toISOString(),
-    items: order.items.map((it) => ({
-      id: it.id,
-      name: it.itemNameSnapshot,
-      unitPricePaise: it.unitPricePaiseSnapshot,
-      quantity: it.quantity,
-      modifiersTotalPaise: it.modifiersTotalPaise,
-      taxRateBps: it.taxRateBpsSnapshot,
-      cgstPaise: it.cgstPaiseSnapshot,
-      sgstPaise: it.sgstPaiseSnapshot,
-      lineTotalPaise: it.lineTotalPaise,
-      itemNote: it.itemNote,
-      modifiers: it.modifiers.map((m) => ({
-        groupName: m.groupNameSnapshot,
-        optionName: m.optionNameSnapshot,
-        priceDeltaPaise: m.priceDeltaPaiseSnapshot,
-      })),
-    })),
+    items: order.items.map((it) => {
+      const activeQuantity = Math.max(0, it.quantity - it.removedQuantity);
+      return {
+        id: it.id,
+        name: it.itemNameSnapshot,
+        unitPricePaise: it.unitPricePaiseSnapshot,
+        quantity: activeQuantity,
+        originalQuantity: it.quantity,
+        removedQuantity: it.removedQuantity,
+        activeQuantity,
+        isCancelled: activeQuantity === 0,
+        modifiersTotalPaise: it.modifiersTotalPaise,
+        taxRateBps: it.taxRateBpsSnapshot,
+        cgstPaise: it.cgstPaiseSnapshot,
+        sgstPaise: it.sgstPaiseSnapshot,
+        lineTotalPaise: it.lineTotalPaise,
+        itemNote: it.itemNote,
+        modifiers: it.modifiers.map((m) => ({
+          groupName: m.groupNameSnapshot,
+          optionName: m.optionNameSnapshot,
+          priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+        })),
+      };
+    }),
     ...(order.preArrivalDetail
       ? {
           preArrival: {
@@ -790,26 +798,31 @@ function serializeStaffOrder(order: StaffOrderRow, includeCustomerPhone: boolean
     customerName: order.customer?.displayName ?? null,
     customerPhone: includeCustomerPhone ? (order.customer?.phoneNormalized ?? null) : null,
     customerNote: order.customerNote,
-    items: order.items.map((it) => ({
-      id: it.id,
-      name: it.itemNameSnapshot,
-      unitPricePaise: it.unitPricePaiseSnapshot,
-      quantity: it.quantity,
-      removedQuantity: it.removedQuantity,
-      activeQuantity: Math.max(0, it.quantity - it.removedQuantity),
-      kotPrintedAt: it.kotPrintedAt?.toISOString() ?? null,
-      modifiersTotalPaise: it.modifiersTotalPaise,
-      taxRateBps: it.taxRateBpsSnapshot,
-      cgstPaise: it.cgstPaiseSnapshot,
-      sgstPaise: it.sgstPaiseSnapshot,
-      lineTotalPaise: it.lineTotalPaise,
-      itemNote: it.itemNote,
-      modifiers: it.modifiers.map((m) => ({
-        groupName: m.groupNameSnapshot,
-        optionName: m.optionNameSnapshot,
-        priceDeltaPaise: m.priceDeltaPaiseSnapshot,
-      })),
-    })),
+    items: order.items.map((it) => {
+      const activeQuantity = Math.max(0, it.quantity - it.removedQuantity);
+      return {
+        id: it.id,
+        name: it.itemNameSnapshot,
+        unitPricePaise: it.unitPricePaiseSnapshot,
+        quantity: activeQuantity,
+        originalQuantity: it.quantity,
+        removedQuantity: it.removedQuantity,
+        activeQuantity,
+        isCancelled: activeQuantity === 0,
+        kotPrintedAt: it.kotPrintedAt?.toISOString() ?? null,
+        modifiersTotalPaise: it.modifiersTotalPaise,
+        taxRateBps: it.taxRateBpsSnapshot,
+        cgstPaise: it.cgstPaiseSnapshot,
+        sgstPaise: it.sgstPaiseSnapshot,
+        lineTotalPaise: it.lineTotalPaise,
+        itemNote: it.itemNote,
+        modifiers: it.modifiers.map((m) => ({
+          groupName: m.groupNameSnapshot,
+          optionName: m.optionNameSnapshot,
+          priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+        })),
+      };
+    }),
     ...(order.preArrivalDetail
       ? {
           preArrival: {

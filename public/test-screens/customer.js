@@ -172,6 +172,16 @@
     box.appendChild(el('div', { text: `Order #${order.orderNumber} (${order.channel})` }));
     box.appendChild(el('div', { text: `Kitchen Status: ${order.orderStatus} | Payment Status: ${order.paymentStatus}` }));
     box.appendChild(el('div', { text: `Total: ${formatPaise(order.totalPaise)} (Subtotal ${formatPaise(order.subtotalPaise)}, Tax ${formatPaise(order.taxTotalPaise)})` }));
+    for (const it of order.items || []) {
+      const activeQty = it.activeQuantity ?? it.quantity;
+      if (activeQty === 0 || it.isCancelled) {
+        box.appendChild(el('div', { class: 'cancelled-item', text: `CANCELLED: ${it.originalQuantity ?? it.quantity}x ${it.name}` }));
+      } else {
+        const removedQty = it.removedQuantity ?? 0;
+        const suffix = removedQty > 0 ? ` (${removedQty} removed)` : '';
+        box.appendChild(el('div', { text: `${activeQty}x ${it.name}${suffix}` }));
+      }
+    }
     if (order.preArrival) {
       box.appendChild(el('div', { text: `Arrival window: ${new Date(order.preArrival.arrivalWindowStart).toLocaleTimeString()} - ${new Date(order.preArrival.arrivalWindowEnd).toLocaleTimeString()} | Approaching: ${order.preArrival.isApproaching ? 'YES' : 'NO'}` }));
     }

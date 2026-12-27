@@ -6,7 +6,8 @@
   const params = new URLSearchParams(window.location.search);
   const target = params.get('target') === 'session' ? 'session' : 'order';
   const id = params.get('id') || '';
-  const type = params.get('type') === 'KOT' ? 'KOT' : 'RECEIPT';
+  const rawType = params.get('type');
+  const type = rawType === 'REPRINT_KOT' ? 'REPRINT_KOT' : (rawType === 'KOT' ? 'KOT' : 'RECEIPT');
   const width = params.get('width') === '58' ? 58 : 80;
 
   $('printNowBtn').addEventListener('click', () => window.print());
@@ -103,11 +104,13 @@
       return;
     }
     const url = target === 'session'
-      ? (type === 'KOT'
-          ? `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/print-kot`
-          : `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/print`)
+      ? (type === 'REPRINT_KOT'
+          ? `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/reprint-last-kot`
+          : (type === 'KOT'
+              ? `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/print-kot`
+              : `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/print`))
       : `/api/v1/staff/orders/${encodeURIComponent(id)}/print`;
-    const body = target === 'session' ? { paperWidthMm: width } : { type, paperWidthMm: width };
+    const body = target === 'session' ? { paperWidthMm: width } : { type: type === 'REPRINT_KOT' ? 'KOT' : type, paperWidthMm: width };
     const data = await api(url, { method: 'POST', body });
     renderTicket(data);
     $('printStatus').textContent = data.isDuplicate ? 'DUPLICATE copy ready (audit logged).' : 'Ticket ready.';

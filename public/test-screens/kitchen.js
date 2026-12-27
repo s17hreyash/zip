@@ -35,7 +35,15 @@
     if (o.isSuspiciousFlagged) lines.push(el('div', { class: 'warn', text: 'Suspicious / High-value flag' }));
     if (o.customerNote) lines.push(el('div', { class: 'muted', text: `Note: ${o.customerNote}` }));
     for (const it of o.items) {
-      lines.push(el('div', { text: `${it.quantity}x ${it.name}${it.itemNote ? ' (' + it.itemNote + ')' : ''}` }));
+      const activeQty = it.activeQuantity ?? it.quantity;
+      const origQty = it.originalQuantity ?? it.quantity;
+      const removedQty = it.removedQuantity ?? 0;
+      if (it.isCancelled || activeQty === 0) {
+        lines.push(el('div', { class: 'cancelled-item', text: `CANCELLED: ${origQty}x ${it.name}` }));
+      } else {
+        const suffix = removedQty > 0 ? ` (${removedQty} cancelled)` : '';
+        lines.push(el('div', { text: `${activeQty}x ${it.name}${suffix}${it.itemNote ? ' (' + it.itemNote + ')' : ''}` }));
+      }
     }
     lines.push(el('div', { class: 'row' }, actions));
     return el('div', { class: 'card' }, lines);

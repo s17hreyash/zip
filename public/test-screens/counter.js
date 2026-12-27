@@ -468,6 +468,7 @@
     const sessionId = order.tableSessionId;
     showPostActionPrint(`Round sent for Table ${table.tableLabel} (#${order.orderNumber}).`, [
       { text: `Print New KOT (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', sessionId, 'KOT') },
+      { text: `Reprint last KOT`, onclick: () => openPrint('session', sessionId, 'REPRINT_KOT') },
     ]);
     await refreshLiveViews();
   }
@@ -671,6 +672,10 @@
             } catch (e) { handleActionError(e); }
           },
         }),
+        session.lastKotPrintedAt ? el('button', {
+          text: 'Reprint last KOT',
+          onclick: () => openPrint('session', session.id, 'REPRINT_KOT'),
+        }) : null,
       ]),
     ]);
     more.open = openSessionMoreIds.has(session.id);

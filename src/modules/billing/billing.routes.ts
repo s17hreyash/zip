@@ -23,6 +23,7 @@ import {
   moveTableSession,
   prepareOrderPrint,
   prepareTableSessionKotPrint,
+  prepareTableSessionLastKotReprint,
   prepareTableSessionPrint,
   recordOrderPayment,
   recordRefund,
@@ -460,6 +461,30 @@ export async function registerBillingRoutes(
         throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table KOT print payload.');
       }
       const data = await prepareTableSessionKotPrint(
+        deps.prisma,
+        req.staffAuth!,
+        params.data.sessionId,
+        body.data,
+      );
+      return reply.code(200).send({ data, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/table-sessions/:sessionId/reprint-last-kot',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ sessionId: uuidSchema }).safeParse(req.params);
+      const body = z
+        .object({
+          paperWidthMm: z.union([z.literal(58), z.literal(80)]).default(80),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table KOT reprint payload.');
+      }
+      const data = await prepareTableSessionLastKotReprint(
         deps.prisma,
         req.staffAuth!,
         params.data.sessionId,
