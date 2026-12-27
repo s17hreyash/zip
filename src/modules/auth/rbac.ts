@@ -19,6 +19,7 @@ export type Permission =
   | 'menu.publish'
   | 'customers.phone.read'
   | 'order.cancel_ready'
+  | 'order.item_void'
   | 'payment.waive'
   | 'payment.refund'
   | 'day_end.close';
@@ -50,6 +51,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'menu.publish',
     'customers.phone.read',
     'order.cancel_ready',
+    'order.item_void',
     'payment.waive',
     'payment.refund',
     'day_end.close',
@@ -66,6 +68,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'menu.publish',
     'customers.phone.read',
     'order.cancel_ready',
+    'order.item_void',
     'payment.waive',
     'payment.refund',
     'day_end.close',

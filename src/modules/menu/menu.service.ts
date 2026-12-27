@@ -68,6 +68,20 @@ export async function listMenuItems(prisma: PrismaClient, cafeId: string) {
   });
 }
 
+function normalizeShortCode(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  const trimmed = raw.trim().toUpperCase();
+  return trimmed.length === 0 ? null : trimmed;
+}
+
+function isShortCodeConflict(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = (err as { code?: unknown }).code;
+  const msg = String((err as { message?: unknown }).message ?? '');
+  return code === 'P2002' && msg.includes('short_code');
+}
+
 export async function createMenuItem(
   prisma: PrismaClient,
   auth: StaffAuthContext,
@@ -79,6 +93,8 @@ export async function createMenuItem(
     gstRateBps?: number | null;
     hsnSacCode?: string | null;
     prepTimeMin?: number;
+    shortCode?: string | null;
+    isFavourite?: boolean;
     isVeg?: boolean | null;
     sortOrder?: number;
     modifierGroupIds?: string[];
@@ -91,43 +107,71 @@ export async function createMenuItem(
     throw new AppError(404, 'NOT_FOUND', 'Category not found.');
   }
 
-  return prisma.$transaction(async (tx) => {
-    const item = await tx.menuItem.create({
-      data: {
-        cafeId: auth.activeCafeId,
-        categoryId: input.categoryId,
-        name: input.name,
-        description: input.description ?? null,
-        basePricePaise: input.basePricePaise,
-        gstRateBps: input.gstRateBps ?? null,
-        hsnSacCode: input.hsnSacCode ?? null,
-        prepTimeMin: input.prepTimeMin ?? 5,
-        isVeg: input.isVeg ?? null,
-        sortOrder: input.sortOrder ?? 0,
-      },
+  const normalizedShortCode = normalizeShortCode(input.shortCode) ?? null;
+  if (normalizedShortCode !== null) {
+    const dup = await prisma.menuItem.findFirst({
+      where: { cafeId: auth.activeCafeId, shortCode: normalizedShortCode },
+      select: { id: true },
     });
-
-    if (input.modifierGroupIds && input.modifierGroupIds.length > 0) {
-      for (let i = 0; i < input.modifierGroupIds.length; i++) {
-        const groupId = input.modifierGroupIds[i]!;
-        const grp = await tx.modifierGroup.findFirst({
-          where: { id: groupId, cafeId: auth.activeCafeId },
-        });
-        if (!grp) {
-          throw new AppError(404, 'NOT_FOUND', 'Modifier group not found.');
-        }
-        await tx.menuItemModifierGroup.create({
-          data: {
-            cafeId: auth.activeCafeId,
-            menuItemId: item.id,
-            modifierGroupId: groupId,
-            sortOrder: i,
-          },
-        });
-      }
+    if (dup) {
+      throw new AppError(
+        409,
+        'DUPLICATE_SHORT_CODE',
+        `Short code "${normalizedShortCode}" is already used by another item.`,
+      );
     }
-    return item;
-  });
+  }
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const item = await tx.menuItem.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          categoryId: input.categoryId,
+          name: input.name,
+          description: input.description ?? null,
+          basePricePaise: input.basePricePaise,
+          gstRateBps: input.gstRateBps ?? null,
+          hsnSacCode: input.hsnSacCode ?? null,
+          prepTimeMin: input.prepTimeMin ?? 5,
+          shortCode: normalizedShortCode,
+          isFavourite: input.isFavourite ?? false,
+          isVeg: input.isVeg ?? null,
+          sortOrder: input.sortOrder ?? 0,
+        },
+      });
+
+      if (input.modifierGroupIds && input.modifierGroupIds.length > 0) {
+        for (let i = 0; i < input.modifierGroupIds.length; i++) {
+          const groupId = input.modifierGroupIds[i]!;
+          const grp = await tx.modifierGroup.findFirst({
+            where: { id: groupId, cafeId: auth.activeCafeId },
+          });
+          if (!grp) {
+            throw new AppError(404, 'NOT_FOUND', 'Modifier group not found.');
+          }
+          await tx.menuItemModifierGroup.create({
+            data: {
+              cafeId: auth.activeCafeId,
+              menuItemId: item.id,
+              modifierGroupId: groupId,
+              sortOrder: i,
+            },
+          });
+        }
+      }
+      return item;
+    });
+  } catch (err) {
+    if (isShortCodeConflict(err)) {
+      throw new AppError(
+        409,
+        'DUPLICATE_SHORT_CODE',
+        `Short code "${normalizedShortCode}" is already used by another item.`,
+      );
+    }
+    throw err;
+  }
 }
 
 export async function updateMenuItem(
@@ -142,6 +186,8 @@ export async function updateMenuItem(
     gstRateBps?: number | null;
     hsnSacCode?: string | null;
     prepTimeMin?: number;
+    shortCode?: string | null;
+    isFavourite?: boolean;
     isVeg?: boolean | null;
     isArchived?: boolean;
     sortOrder?: number;
@@ -162,27 +208,62 @@ export async function updateMenuItem(
     }
   }
 
-  return prisma.$transaction(async (tx) => {
-    const updated = await tx.menuItem.update({
-      where: { id: existing.id },
-      data: input,
-    });
-    if (input.basePricePaise !== undefined && input.basePricePaise !== existing.basePricePaise) {
-      await writeAuditLog(tx, {
+  const normalizedShortCode = normalizeShortCode(input.shortCode);
+  if (normalizedShortCode !== undefined && normalizedShortCode !== null && normalizedShortCode !== existing.shortCode) {
+    const dup = await prisma.menuItem.findFirst({
+      where: {
         cafeId: auth.activeCafeId,
-        actorUserId: auth.userId,
-        actorRole: auth.role,
-        action: 'menu.item_price_updated',
-        entityType: 'menu_item',
-        entityId: existing.id,
-        metadata: {
-          beforePricePaise: existing.basePricePaise,
-          afterPricePaise: updated.basePricePaise,
-        },
-      });
+        shortCode: normalizedShortCode,
+        id: { not: existing.id },
+      },
+      select: { id: true },
+    });
+    if (dup) {
+      throw new AppError(
+        409,
+        'DUPLICATE_SHORT_CODE',
+        `Short code "${normalizedShortCode}" is already used by another item.`,
+      );
     }
-    return updated;
-  });
+  }
+
+  const data = {
+    ...input,
+    ...(normalizedShortCode !== undefined ? { shortCode: normalizedShortCode } : {}),
+  };
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const updated = await tx.menuItem.update({
+        where: { id: existing.id },
+        data,
+      });
+      if (input.basePricePaise !== undefined && input.basePricePaise !== existing.basePricePaise) {
+        await writeAuditLog(tx, {
+          cafeId: auth.activeCafeId,
+          actorUserId: auth.userId,
+          actorRole: auth.role,
+          action: 'menu.item_price_updated',
+          entityType: 'menu_item',
+          entityId: existing.id,
+          metadata: {
+            beforePricePaise: existing.basePricePaise,
+            afterPricePaise: updated.basePricePaise,
+          },
+        });
+      }
+      return updated;
+    });
+  } catch (err) {
+    if (isShortCodeConflict(err)) {
+      throw new AppError(
+        409,
+        'DUPLICATE_SHORT_CODE',
+        `Short code "${normalizedShortCode}" is already used by another item.`,
+      );
+    }
+    throw err;
+  }
 }
 
 export async function toggleMenuItemAvailability(
@@ -491,6 +572,8 @@ export async function publishMenuVersion(prisma: PrismaClient, auth: StaffAuthCo
         gstRateBps: i.gstRateBps,
         hsnSacCode: i.hsnSacCode,
         prepTimeMin: i.prepTimeMin,
+        shortCode: i.shortCode,
+        isFavourite: i.isFavourite,
         isAvailable: i.isAvailable,
         isVeg: i.isVeg,
         modifierGroupIds: i.modifierGroups.map((mg) => mg.modifierGroupId),

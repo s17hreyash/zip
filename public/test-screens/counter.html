@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>.ZIP — Fast Counter Billing</title>
+  <title>.ZIP — Billing &amp; Table Service</title>
   <link rel="stylesheet" href="/test/styles.css">
 </head>
 <body>
   <nav>
     <a href="/test">Home</a>
-    <a href="/test/counter">Counter</a>
+    <a href="/test/counter">Billing</a>
     <a href="/test/kitchen">Kitchen</a>
     <a href="/test/setup">Setup</a>
     <a href="/test/customer">Customer</a>
   </nav>
-  <h1>Fast Counter Billing</h1>
+  <h1>Billing &amp; Table Service</h1>
   <div id="status" class="hidden"></div>
   <div id="postActionBar" class="ok hidden"></div>
 
@@ -31,54 +31,62 @@
     <section class="row">
       <strong id="staffWho"></strong>
       <label>Device: <select id="deviceSelect"></select></label>
-      <label>Receipt width:
+      <label>Width:
         <select id="paperWidthSelect">
           <option value="80">80mm</option>
           <option value="58">58mm</option>
         </select>
       </label>
-      <button id="refreshAllBtn" class="primary">Refresh</button>
+      <button id="refreshAllBtn">Refresh</button>
       <button id="logoutBtn">Log out</button>
+      <span class="muted">Keys: Alt+F Floor · Alt+O Order · Alt+K Code · Alt+S Send</span>
     </section>
 
-    <section>
-      <h2>Tables</h2>
-      <div class="muted">Tap any table to view orders, print, or settle. White = Free · Amber = Running · Red = Unpaid.</div>
-      <div id="tableGrid" class="table-grid"></div>
-      <div id="tableDetailBox" class="card hidden"></div>
-    </section>
+    <section class="counter-layout">
+      <!-- LEFT PANE: Floor Plan OR Fast Item Entry -->
+      <div>
+        <div class="tab-bar">
+          <button id="tabFloorBtn" class="active">Floor</button>
+          <button id="tabOrderBtn">Order</button>
+          <button id="walkInTargetBtn">New Walk-in</button>
+        </div>
 
-    <section>
-      <h2>New Counter Order (Single Cart)</h2>
-      <div class="counter-layout">
-        <div>
+        <div id="floorPane" class="card">
+          <div class="muted">Free · Running · Bill printed · Paid — pick a table to view or open its bill.</div>
+          <div id="tableAreasBox"></div>
+        </div>
+
+        <div id="orderPane" class="card hidden">
+          <div class="quick-bar">
+            <input id="quickSearchInput" placeholder="Short code (e.g. 101 or 2*FW1) or search name — Enter to add">
+            <button id="quickAddBtn" class="primary">Add</button>
+          </div>
+          <div id="filterPills" class="pill-row"></div>
           <div id="menuBox" class="grid"></div>
           <div id="modifierPicker" class="card hidden"></div>
         </div>
-        <div class="card">
-          <h3>Cart</h3>
-          <div id="cartBox" class="muted">Cart is empty. Tap items to add.</div>
+      </div>
+
+      <!-- RIGHT PANE: Running Bill / Draft Ticket -->
+      <div class="card bill-sticky">
+        <div id="billHeader"></div>
+        <div id="billMeta" class="muted"></div>
+        <div id="sentItemsBox"></div>
+        <div id="draftSection">
+          <h3 id="draftHeading">Draft Items</h3>
+          <div id="cartBox" class="muted">No items added yet.</div>
           <div id="cartTotal" class="muted"></div>
-          <div class="row">
-            <input id="walkPhone" placeholder="Phone (optional)">
-            <input id="walkName" placeholder="Name (optional)">
-          </div>
-          <div class="row">
-            <button id="sendKitchenBtn" class="big">Send to kitchen</button>
-          </div>
-          <div class="row">
-            <button id="settleCashCartBtn" class="big primary">Settle now: Cash</button>
-          </div>
-          <div class="row">
-            <label><input type="checkbox" id="cartUpiConfirm"> UPI money arrived</label>
-            <button id="settleUpiCartBtn" class="big">Settle now: UPI received</button>
-          </div>
         </div>
+        <div id="walkInInputs" class="row">
+          <input id="walkPhone" placeholder="Phone (optional)">
+          <input id="walkName" placeholder="Name (optional)">
+        </div>
+        <div id="billActionsBox"></div>
       </div>
     </section>
 
     <section>
-      <h2>Orders (One Big Next Action)</h2>
+      <h2>Active Orders Queue</h2>
       <div id="ordersBox" class="muted">No orders yet.</div>
     </section>
 

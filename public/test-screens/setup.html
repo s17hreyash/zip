@@ -41,6 +41,7 @@
       <h2>2. Create Table &amp; QR Link</h2>
       <div class="row">
         <input id="setupTblLabel" placeholder="T1">
+        <input id="setupTblArea" placeholder="Area (e.g. Indoor, Patio)" value="Main">
         <button id="addTblBtn" class="primary">Add Table</button>
       </div>
       <div id="tblList" class="muted"></div>
@@ -65,6 +66,8 @@
         <select id="setupCatSelect"></select>
         <input id="setupItemName" placeholder="Cold Coffee">
         <input id="setupItemRs" type="number" step="1" placeholder="Price Rs">
+        <input id="setupItemCode" placeholder="Code e.g. 101" maxlength="10">
+        <label><input type="checkbox" id="setupItemFav"> Favourite</label>
         <button id="addItemBtn">Add Item</button>
       </div>
       <div class="row">

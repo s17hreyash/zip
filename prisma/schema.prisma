@@ -543,6 +543,8 @@ model MenuItem {
   gstRateBps     Int?     @map("gst_rate_bps")
   hsnSacCode     String?  @map("hsn_sac_code")
   prepTimeMin    Int      @default(5) @map("prep_time_min")
+  shortCode      String?  @map("short_code")
+  isFavourite    Boolean  @default(false) @map("is_favourite")
   isAvailable    Boolean  @default(true) @map("is_available")
   availableFrom  DateTime @default(now()) @map("available_from") @db.Timestamptz(6)
   isVeg          Boolean? @map("is_veg")
@@ -632,6 +634,7 @@ model CafeTable {
   id          String  @id @default(uuid()) @db.Uuid
   cafeId      String  @map("cafe_id") @db.Uuid
   tableLabel  String  @map("table_label")
+  area        String  @default("Main")
   qrTokenHash String  @unique @map("qr_token_hash")
   isActive    Boolean @default(true) @map("is_active")
 
@@ -656,6 +659,7 @@ model TableSession {
   discountPaise           Int                      @default(0) @map("discount_paise")
   discountReason          String?                  @map("discount_reason")
   discountAppliedByUserId String?                  @map("discount_applied_by_user_id") @db.Uuid
+  billPrintedAt           DateTime?                @map("bill_printed_at") @db.Timestamptz(6)
   closedAt                DateTime?                @map("closed_at") @db.Timestamptz(6)
   closedReason            TableSessionCloseReason? @map("closed_reason")
 
@@ -844,9 +848,11 @@ model OrderItem {
   orderId                String  @map("order_id") @db.Uuid
   menuItemId             String? @map("menu_item_id") @db.Uuid
   itemNameSnapshot       String  @map("item_name_snapshot")
-  unitPricePaiseSnapshot Int     @map("unit_price_paise_snapshot")
+  unitPricePaiseSnapshot Int       @map("unit_price_paise_snapshot")
   quantity               Int
-  modifiersTotalPaise    Int     @default(0) @map("modifiers_total_paise")
+  removedQuantity        Int       @default(0) @map("removed_quantity")
+  kotPrintedAt           DateTime? @map("kot_printed_at") @db.Timestamptz(6)
+  modifiersTotalPaise    Int       @default(0) @map("modifiers_total_paise")
   lineDiscountPaise      Int     @default(0) @map("line_discount_paise")
   taxRateBpsSnapshot     Int     @map("tax_rate_bps_snapshot")
   cgstPaiseSnapshot      Int     @default(0) @map("cgst_paise_snapshot")

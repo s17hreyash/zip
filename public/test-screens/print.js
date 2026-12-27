@@ -103,7 +103,9 @@
       return;
     }
     const url = target === 'session'
-      ? `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/print`
+      ? (type === 'KOT'
+          ? `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/print-kot`
+          : `/api/v1/staff/table-sessions/${encodeURIComponent(id)}/print`)
       : `/api/v1/staff/orders/${encodeURIComponent(id)}/print`;
     const body = target === 'session' ? { paperWidthMm: width } : { type, paperWidthMm: width };
     const data = await api(url, { method: 'POST', body });

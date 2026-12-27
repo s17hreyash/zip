@@ -11,10 +11,13 @@ import { authenticateCustomerToken } from '../customers/customers.service.js';
 import {
   acceptOrder,
   ackOrder,
+  adjustOrderItem,
   cancelOrderByCustomer,
   cancelOrderByStaff,
+  closeTableSessionById,
   closeTableSessionManually,
   createCounterOrder,
+  createStaffTableOrder,
   getOrderByTrackingToken,
   getStaffOrderById,
   listCustomerOrders,
@@ -500,6 +503,92 @@ export async function registerOrderRoutes(
       );
       return reply.code(200).send({
         data: order,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/tables/:tableId/orders',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const idempotencyKey = requireIdempotencyKey(req);
+      const params = z.object({ tableId: z.string().uuid() }).safeParse(req.params);
+      const body = z
+        .object({
+          items: z.array(orderItemInputSchema).min(1).max(50),
+          deviceId: z.string().uuid().optional(),
+          customerNote: z.string().trim().max(300).optional(),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table order payload.');
+      }
+      const result = await createStaffTableOrder(deps.prisma, req.staffAuth!, canReadPhone(req), {
+        tableId: params.data.tableId,
+        idempotencyKey,
+        items: body.data.items,
+        deviceId: body.data.deviceId,
+        customerNote: body.data.customerNote,
+      });
+      return reply.code(result.statusCode).send({
+        data: result.data,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/orders/:orderId/items/:orderItemId/adjust',
+    { preHandler: [requireStaffAuth, requirePermission('order.item_void')] },
+    async (req, reply) => {
+      const params = z
+        .object({
+          orderId: z.string().uuid(),
+          orderItemId: z.string().uuid(),
+        })
+        .safeParse(req.params);
+      const body = z
+        .object({
+          reduceByQuantity: z.number().int().min(1).max(50),
+          reason: z.string().trim().min(2).max(300),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid item adjustment payload.');
+      }
+      const order = await adjustOrderItem(
+        deps.prisma,
+        req.staffAuth!,
+        canReadPhone(req),
+        params.data.orderId,
+        params.data.orderItemId,
+        body.data,
+      );
+      return reply.code(200).send({
+        data: order,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/table-sessions/:sessionId/close',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ sessionId: z.string().uuid() }).safeParse(req.params);
+      if (!params.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table session id.');
+      }
+      const session = await closeTableSessionById(
+        deps.prisma,
+        req.staffAuth!,
+        params.data.sessionId,
+      );
+      return reply.code(200).send({
+        data: session,
         meta: { requestId: req.id },
       });
     },

@@ -20,7 +20,9 @@ import {
   issueOrderInvoice,
   issueTableSessionInvoice,
   listTableSessions,
+  moveTableSession,
   prepareOrderPrint,
+  prepareTableSessionKotPrint,
   prepareTableSessionPrint,
   recordOrderPayment,
   recordRefund,
@@ -439,6 +441,55 @@ export async function registerBillingRoutes(
         throw new AppError(400, 'VALIDATION_ERROR', 'Invalid print payload.');
       }
       const data = await prepareOrderPrint(deps.prisma, req.staffAuth!, params.data.id, body.data);
+      return reply.code(200).send({ data, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/table-sessions/:sessionId/print-kot',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ sessionId: uuidSchema }).safeParse(req.params);
+      const body = z
+        .object({
+          paperWidthMm: z.union([z.literal(58), z.literal(80)]).default(80),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table KOT print payload.');
+      }
+      const data = await prepareTableSessionKotPrint(
+        deps.prisma,
+        req.staffAuth!,
+        params.data.sessionId,
+        body.data,
+      );
+      return reply.code(200).send({ data, meta: { requestId: req.id } });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/table-sessions/:sessionId/move',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const params = z.object({ sessionId: uuidSchema }).safeParse(req.params);
+      const body = z
+        .object({
+          targetTableId: uuidSchema,
+          reason: z.string().trim().max(200).optional(),
+        })
+        .strict()
+        .safeParse(req.body);
+      if (!params.success || !body.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table move payload.');
+      }
+      const data = await moveTableSession(
+        deps.prisma,
+        req.staffAuth!,
+        params.data.sessionId,
+        body.data,
+      );
       return reply.code(200).send({ data, meta: { requestId: req.id } });
     },
   );

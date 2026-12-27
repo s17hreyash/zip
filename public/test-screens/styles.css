@@ -37,8 +37,24 @@ section, .card {
 }
 .table-tile.free { border-color: #6b7280; background: #fff; }
 .table-tile.running { border-color: #d97706; background: #fffbeb; }
+.table-tile.bill_printed { border-color: #2563eb; background: #eff6ff; }
+.table-tile.paid { border-color: #15803d; background: #f0fdf4; }
 .table-tile.unpaid { border-color: #b91c1c; background: #fef2f2; }
-.counter-layout { display: grid; grid-template-columns: 1.4fr 1fr; gap: 12px; }
+.table-tile.selected { outline: 3px solid #111; }
+.area-heading { font-size: 0.85em; text-transform: uppercase; letter-spacing: 0.05em; color: #444; margin: 12px 0 4px; font-weight: 700; }
+.tab-bar { display: flex; gap: 6px; margin-bottom: 10px; }
+.tab-bar button.active { background: #111; color: #fff; border-color: #111; font-weight: 700; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
+.pill-row button { min-height: 32px; padding: 4px 10px; font-size: 0.9em; }
+.pill-row button.active { background: #111; color: #fff; border-color: #111; }
+.quick-bar { display: flex; gap: 8px; margin: 8px 0; }
+.quick-bar input { flex: 1; font-weight: 600; }
+.bill-sticky { position: sticky; top: 10px; }
+.code-tag { display: inline-block; font-family: ui-monospace, Consolas, monospace; font-size: 0.78em; border: 1px solid #888; padding: 1px 4px; margin-right: 4px; background: #f3f4f6; }
+.change-box { font-size: 1.05em; font-weight: 700; padding: 6px 8px; border: 1px solid #15803d; background: #f0fdf4; color: #166534; }
+.change-box.short { border-color: #b91c1c; background: #fef2f2; color: #991b1b; }
+.sent-item-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px dotted #ddd; }
+.counter-layout { display: grid; grid-template-columns: 1.45fr 1fr; gap: 12px; align-items: start; }
 @media (max-width: 820px) {
   .counter-layout { grid-template-columns: 1fr; }
 }
@@ -66,6 +82,7 @@ details.more-box summary { cursor: pointer; color: #333; font-weight: 600; }
 }
 .badge.unpaid { border-color: #b91c1c; color: #991b1b; background: #fef2f2; }
 .badge.running { border-color: #b45309; color: #92400e; background: #fffbeb; }
+.badge.bill_printed { border-color: #1d4ed8; color: #1e40af; background: #eff6ff; }
 .badge.paid { border-color: #15803d; color: #166534; background: #f0fdf4; }
 .warn { border: 1px solid #b45309; background: #fffbeb; padding: 8px; margin: 6px 0; }
 .err { border: 1px solid #b91c1c; background: #fef2f2; color: #991b1b; padding: 8px; margin: 6px 0; }

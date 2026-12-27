@@ -14,6 +14,11 @@ import { normalizePhone } from '../../shared/phone.js';
 import { AppError, type CustomerAuthContext, type StaffAuthContext } from '../../shared/types.js';
 import { writeAuditLog } from '../audit/audit.service.js';
 import {
+  allocateDiscountAcrossLines,
+  derivePaymentStatus,
+  isTerminalVoidOrderStatus,
+} from '../billing/payment-status.js';
+import {
   assertTransitionAllowed,
   isCustomerCancellable,
   resolveAcceptedStatus,
@@ -32,6 +37,7 @@ const STAFF_ORDER_INCLUDE = {
   preArrivalDetail: true,
   table: { select: { tableLabel: true } },
   customer: { select: { displayName: true, phoneNormalized: true } },
+  payments: { select: { status: true, amountPaise: true } },
 } as const;
 
 const PUBLIC_ORDER_INCLUDE = {
@@ -476,7 +482,9 @@ async function reconcileTableSessionAfterOrderVoid(
     (sum, o) =>
       sum +
       o.items.reduce(
-        (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+        (isum, i) =>
+          isum +
+          (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * Math.max(0, i.quantity - i.removedQuantity),
         0,
       ),
     0,
@@ -529,7 +537,9 @@ async function reconcileTableSessionAfterOrderVoid(
   const activeTax = activeOrders.reduce((sum, o) => {
     if (activeSubtotal === 0) return sum;
     const oBase = o.items.reduce(
-      (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+      (isum, i) =>
+        isum +
+        (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * Math.max(0, i.quantity - i.removedQuantity),
       0,
     );
     const ratio = oBase / activeSubtotal;
@@ -537,8 +547,9 @@ async function reconcileTableSessionAfterOrderVoid(
     return (
       sum +
       o.items.reduce((tsum, i) => {
-        if (i.taxRateBpsSnapshot <= 0 || oBase <= 0) return tsum;
-        const iBase = (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity;
+        const activeQty = Math.max(0, i.quantity - i.removedQuantity);
+        if (i.taxRateBpsSnapshot <= 0 || oBase <= 0 || activeQty <= 0) return tsum;
+        const iBase = (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * activeQty;
         const iNet = Math.max(0, Math.round((netBase * iBase) / oBase));
         return (
           tsum +
@@ -759,14 +770,46 @@ function serializePublicOrder(
  * caller holds `customers.phone.read`, per BR-11!).
  */
 function serializeStaffOrder(order: StaffOrderRow, includeCustomerPhone: boolean) {
+  const paidPaise = order.payments
+    .filter((p) => p.status === 'PAID')
+    .reduce((sum, p) => sum + p.amountPaise, 0);
+  const waivedPaise = order.payments
+    .filter((p) => p.status === 'WAIVED')
+    .reduce((sum, p) => sum + p.amountPaise, 0);
+  const remainingPaise = Math.max(0, order.totalPaise - paidPaise - waivedPaise);
+
   return {
     ...serializePublicOrder(order),
+    tableSessionId: order.tableSessionId,
+    paidPaise,
+    waivedPaise,
+    remainingPaise,
     tableLabel: order.table?.tableLabel ?? null,
     deliveryAddress: order.deliveryAddress,
     deliveryLandmark: order.deliveryLandmark,
     customerName: order.customer?.displayName ?? null,
     customerPhone: includeCustomerPhone ? (order.customer?.phoneNormalized ?? null) : null,
     customerNote: order.customerNote,
+    items: order.items.map((it) => ({
+      id: it.id,
+      name: it.itemNameSnapshot,
+      unitPricePaise: it.unitPricePaiseSnapshot,
+      quantity: it.quantity,
+      removedQuantity: it.removedQuantity,
+      activeQuantity: Math.max(0, it.quantity - it.removedQuantity),
+      kotPrintedAt: it.kotPrintedAt?.toISOString() ?? null,
+      modifiersTotalPaise: it.modifiersTotalPaise,
+      taxRateBps: it.taxRateBpsSnapshot,
+      cgstPaise: it.cgstPaiseSnapshot,
+      sgstPaise: it.sgstPaiseSnapshot,
+      lineTotalPaise: it.lineTotalPaise,
+      itemNote: it.itemNote,
+      modifiers: it.modifiers.map((m) => ({
+        groupName: m.groupNameSnapshot,
+        optionName: m.optionNameSnapshot,
+        priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+      })),
+    })),
     ...(order.preArrivalDetail
       ? {
           preArrival: {
@@ -1792,6 +1835,432 @@ export async function cancelOrderByStaff(
     }
 
     return serializeStaffOrder(updated, includeCustomerPhone);
+  });
+}
+
+export interface CreateStaffTableOrderInput {
+  tableId: string;
+  idempotencyKey: string;
+  items: OrderItemRequestInput[];
+  deviceId?: string | undefined;
+  customerNote?: string | undefined;
+}
+
+/**
+ * Staff opens a table or adds a new round of items to its running table session.
+ * If the previous session on that table was already invoiced, getOrOpenTableSession
+ * replaces it with NEW_SESSION_REPLACED so the new round starts cleanly.
+ * Resets billPrintedAt so a previously printed pre-bill is never left stale.
+ */
+export async function createStaffTableOrder(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
+  input: CreateStaffTableOrderInput,
+) {
+  const requestHash = computeCanonicalCounterOrderHash({
+    createdByUserId: auth.userId,
+    deviceId: input.deviceId,
+    customerName: `TABLE:${input.tableId}`,
+    customerNote: input.customerNote,
+    items: input.items,
+  });
+
+  const handleReplay = (existing: StaffOrderRow) => {
+    if (
+      existing.idempotencyRequestHash !== null &&
+      existing.idempotencyRequestHash !== requestHash
+    ) {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'This Idempotency-Key was already used for a different table order.',
+      );
+    }
+    return {
+      statusCode: 200 as const,
+      data: { ...serializeStaffOrder(existing, includeCustomerPhone), replayed: true },
+    };
+  };
+
+  const existingReplay = await prisma.order.findUnique({
+    where: {
+      cafeId_idempotencyKey: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
+    },
+    include: STAFF_ORDER_INCLUDE,
+  });
+  if (existingReplay) {
+    return handleReplay(existingReplay);
+  }
+
+  try {
+    const order = await prisma.$transaction(async (tx) => {
+      const cafe = await tx.cafe.findUniqueOrThrow({
+        where: { id: auth.activeCafeId },
+        select: { id: true, timezone: true },
+      });
+      const table = await tx.cafeTable.findFirst({
+        where: { id: input.tableId, cafeId: cafe.id, isActive: true },
+        select: { id: true, tableLabel: true },
+      });
+      if (!table) {
+        throw new AppError(404, 'NOT_FOUND', 'Active table not found in this cafe.');
+      }
+
+      const settings = await ensureCafeSettings(tx, cafe.id);
+      const now = new Date();
+      const session = await getOrOpenTableSession(tx, cafe.id, table.id, now);
+      // Clear billPrintedAt because adding new items changes the running bill.
+      if (session.billPrintedAt !== null) {
+        await tx.tableSession.update({
+          where: { id: session.id },
+          data: { billPrintedAt: null, lastActivityAt: now },
+        });
+      }
+
+      let deviceId: string;
+      let deviceCode: string;
+      if (input.deviceId) {
+        const dev = await tx.device.findFirst({
+          where: { id: input.deviceId, cafeId: cafe.id, status: 'ACTIVE' },
+          select: { id: true, deviceCode: true },
+        });
+        if (!dev) {
+          throw new AppError(404, 'NOT_FOUND', 'Active device not found in this cafe.');
+        }
+        deviceId = dev.id;
+        deviceCode = dev.deviceCode;
+      } else {
+        const vDev = await ensureVirtualOnlineDevice(tx, cafe.id);
+        deviceId = vDev.id;
+        deviceCode = vDev.deviceCode;
+      }
+
+      const latestMenu = await tx.menuVersion.findFirst({
+        where: { cafeId: cafe.id, isPublished: true },
+        orderBy: { versionNumber: 'desc' },
+      });
+      if (!latestMenu) {
+        throw new AppError(422, 'MENU_NOT_PUBLISHED', 'This cafe has not published its menu yet.');
+      }
+
+      const menuMap = await buildMenuMapFromSnapshot(tx, cafe.id, latestMenu.snapshotJson);
+      const pricing = computeOrderPricing({
+        requests: input.items,
+        menuMap,
+        taxEnabled: settings.taxEnabled,
+        taxPricingMode: settings.taxPricingMode,
+        defaultGstBps: settings.defaultGstBps,
+        deliveryFeePaise: 0,
+      });
+
+      const businessDate = getLocalBusinessDate(cafe.timezone, now);
+      const orderNumber = await generateNextOrderNumber(tx, cafe.id, businessDate, deviceCode);
+      const receiptQrTokenHash = hashToken(generateOpaqueToken());
+
+      const createdBase = await tx.order.create({
+        data: {
+          cafeId: cafe.id,
+          businessDate,
+          orderNumber,
+          channel: 'TABLE_QR',
+          orderStatus: 'PREPARING',
+          paymentStatus: 'UNPAID',
+          tableId: table.id,
+          tableSessionId: session.id,
+          originDeviceId: deviceId,
+          menuVersionId: latestMenu.id,
+          idempotencyKey: input.idempotencyKey,
+          idempotencyRequestHash: requestHash,
+          receiptQrTokenHash,
+          subtotalPaise: pricing.subtotalPaise,
+          taxTotalPaise: pricing.taxTotalPaise,
+          deliveryFeePaise: 0,
+          totalPaise: pricing.totalPaise,
+          taxPricingModeSnapshot: pricing.taxPricingModeSnapshot,
+          createdByUserId: auth.userId,
+          customerNote: input.customerNote?.trim() || null,
+          confirmedAt: now,
+          preparingStartedAt: now,
+        },
+        select: { id: true },
+      });
+
+      await insertOrderItems(tx, cafe.id, createdBase.id, pricing.items);
+
+      await tx.orderStatusEvent.create({
+        data: {
+          cafeId: cafe.id,
+          orderId: createdBase.id,
+          fromStatus: null,
+          toStatus: 'PREPARING',
+          actorType: 'staff',
+          actorUserId: auth.userId,
+          deviceId,
+          reason: `TABLE_ROUND: ${table.tableLabel}`,
+        },
+      });
+
+      return tx.order.findUniqueOrThrow({
+        where: { id: createdBase.id },
+        include: STAFF_ORDER_INCLUDE,
+      });
+    });
+
+    return {
+      statusCode: 201 as const,
+      data: serializeStaffOrder(order, includeCustomerPhone),
+    };
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      const winner = await prisma.order.findUnique({
+        where: {
+          cafeId_idempotencyKey: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
+        },
+        include: STAFF_ORDER_INCLUDE,
+      });
+      if (winner) {
+        return handleReplay(winner);
+      }
+    }
+    throw err;
+  }
+}
+
+/**
+ * Reduces or removes quantity from an already-sent order item BEFORE an invoice is issued.
+ * Preserves the original row/quantity for audit immutability by incrementing removedQuantity.
+ * Recomputes line/order subtotal, discount, tax & total strictly using activeQty = quantity - removedQuantity.
+ * Emits audit_logs (order.item_adjusted) and order_status_events (ITEM_ADJUSTED) so kitchen SSE notifies live.
+ */
+export async function adjustOrderItem(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  includeCustomerPhone: boolean,
+  orderId: string,
+  orderItemId: string,
+  input: { reduceByQuantity: number; reason: string },
+) {
+  return prisma.$transaction(async (tx) => {
+    const locked = await lockStaffOrder(tx, auth.activeCafeId, orderId);
+    const order = await tx.order.findUniqueOrThrow({
+      where: { id: locked.id },
+      include: { items: true },
+    });
+
+    if (isTerminalVoidOrderStatus(order.orderStatus) || order.orderStatus === 'COMPLETED') {
+      throw new AppError(
+        409,
+        'INVALID_STATE_TRANSITION',
+        `Cannot adjust items on an order in status ${order.orderStatus}.`,
+      );
+    }
+
+    await assertOrderNotInvoiced(tx, auth.activeCafeId, order.id, order.tableSessionId);
+
+    const targetItem = order.items.find((i) => i.id === orderItemId);
+    if (!targetItem) {
+      throw new AppError(404, 'NOT_FOUND', 'Order item not found.');
+    }
+
+    const activeBefore = Math.max(0, targetItem.quantity - targetItem.removedQuantity);
+    if (!Number.isInteger(input.reduceByQuantity) || input.reduceByQuantity < 1) {
+      throw new AppError(400, 'VALIDATION_ERROR', 'reduceByQuantity must be a positive integer.');
+    }
+    if (input.reduceByQuantity > activeBefore) {
+      throw new AppError(
+        400,
+        'VALIDATION_ERROR',
+        `Cannot remove ${input.reduceByQuantity}; only ${activeBefore} active remaining.`,
+      );
+    }
+
+    const nextRemovedQty = targetItem.removedQuantity + input.reduceByQuantity;
+    await tx.orderItem.update({
+      where: { id: targetItem.id },
+      data: { removedQuantity: nextRemovedQty },
+    });
+
+    const updatedLines = order.items.map((it) => {
+      const rem = it.id === targetItem.id ? nextRemovedQty : it.removedQuantity;
+      const activeQty = Math.max(0, it.quantity - rem);
+      return {
+        id: it.id,
+        unitPricePaiseSnapshot: it.unitPricePaiseSnapshot,
+        modifiersTotalPaise: it.modifiersTotalPaise,
+        quantity: activeQty,
+        taxRateBpsSnapshot: it.taxRateBpsSnapshot,
+      };
+    });
+
+    const newSubtotalPaise = updatedLines.reduce(
+      (sum, l) => sum + (l.unitPricePaiseSnapshot + l.modifiersTotalPaise) * l.quantity,
+      0,
+    );
+    const totalActiveQty = updatedLines.reduce((sum, l) => sum + l.quantity, 0);
+
+    let nextDiscountType = order.discountType;
+    let nextDiscountValue = order.discountValue ?? 0;
+    if (totalActiveQty === 0 || newSubtotalPaise === 0) {
+      nextDiscountType = null;
+      nextDiscountValue = 0;
+    } else if (nextDiscountType === 'FLAT_PAISE' && nextDiscountValue > newSubtotalPaise) {
+      nextDiscountValue = newSubtotalPaise;
+    }
+
+    const calc = allocateDiscountAcrossLines({
+      lines: updatedLines,
+      deliveryFeePaise: totalActiveQty === 0 ? 0 : order.deliveryFeePaise,
+      taxPricingMode: order.taxPricingModeSnapshot,
+      discountType: nextDiscountType,
+      discountValue: nextDiscountValue,
+    });
+
+    for (const line of calc.lines) {
+      await tx.orderItem.update({
+        where: { id: line.id },
+        data: {
+          lineDiscountPaise: line.lineDiscountPaise,
+          cgstPaiseSnapshot: line.cgstPaiseSnapshot,
+          sgstPaiseSnapshot: line.sgstPaiseSnapshot,
+          lineTotalPaise: line.lineTotalPaise,
+        },
+      });
+    }
+
+    const nextOrderStatus: OrderStatus = totalActiveQty === 0 ? 'CANCELLED' : order.orderStatus;
+    let nextPaymentStatus = order.paymentStatus;
+
+    if (!order.tableSessionId) {
+      const payments = await tx.payment.findMany({
+        where: { cafeId: auth.activeCafeId, orderId: order.id },
+        include: { refunds: true },
+      });
+      const refundedSumPaise = payments.reduce(
+        (sum, p) => sum + p.refunds.reduce((rs, r) => rs + r.amountPaise, 0),
+        0,
+      );
+      const paidSumPaise = payments
+        .filter((p) => p.status === 'PAID')
+        .reduce((sum, p) => sum + p.amountPaise, 0);
+
+      nextPaymentStatus =
+        paidSumPaise > calc.totalPaise && paidSumPaise > refundedSumPaise
+          ? 'REFUND_PENDING'
+          : derivePaymentStatus({
+              targetTotalPaise: calc.totalPaise,
+              isTerminalVoid: isTerminalVoidOrderStatus(nextOrderStatus),
+              payments,
+              refundedSumPaise,
+            });
+    }
+
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        orderStatus: nextOrderStatus,
+        paymentStatus: nextPaymentStatus,
+        subtotalPaise: newSubtotalPaise,
+        discountType: nextDiscountType,
+        discountValue: nextDiscountType ? nextDiscountValue : null,
+        discountPaise: calc.discountPaise,
+        taxTotalPaise: calc.taxTotalPaise,
+        deliveryFeePaise: totalActiveQty === 0 ? 0 : order.deliveryFeePaise,
+        totalPaise: calc.totalPaise,
+        ...(nextOrderStatus === 'CANCELLED'
+          ? { cancelRejectReason: 'OTHER' as const, cancelRejectNote: input.reason }
+          : {}),
+      },
+    });
+
+    if (order.tableSessionId) {
+      await reconcileTableSessionAfterOrderVoid(tx, auth.activeCafeId, order.tableSessionId, {
+        userId: auth.userId,
+        role: auth.role,
+        reason: input.reason,
+      });
+      // Invalidate any previously printed pre-bill because items/totals changed
+      await tx.tableSession.update({
+        where: { id: order.tableSessionId },
+        data: { billPrintedAt: null },
+      });
+    }
+
+    await tx.orderStatusEvent.create({
+      data: {
+        cafeId: auth.activeCafeId,
+        orderId: order.id,
+        fromStatus: order.orderStatus,
+        toStatus: nextOrderStatus,
+        actorType: 'staff',
+        actorUserId: auth.userId,
+        reason: `ITEM_ADJUSTED: -${input.reduceByQuantity}x ${targetItem.itemNameSnapshot} (${input.reason})`,
+      },
+    });
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'order.item_adjusted',
+      entityType: 'order',
+      entityId: order.id,
+      reason: input.reason,
+      metadata: {
+        orderItemId: targetItem.id,
+        itemName: targetItem.itemNameSnapshot,
+        reduceByQuantity: input.reduceByQuantity,
+        before: {
+          activeQuantity: activeBefore,
+          removedQuantity: targetItem.removedQuantity,
+          totalPaise: order.totalPaise,
+          orderStatus: order.orderStatus,
+        },
+        after: {
+          activeQuantity: activeBefore - input.reduceByQuantity,
+          removedQuantity: nextRemovedQty,
+          totalPaise: calc.totalPaise,
+          orderStatus: nextOrderStatus,
+        },
+      },
+    });
+
+    const refreshed = await tx.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: STAFF_ORDER_INCLUDE,
+    });
+    return serializeStaffOrder(refreshed, includeCustomerPhone);
+  });
+}
+
+export async function closeTableSessionById(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  sessionId: string,
+) {
+  return prisma.$transaction(async (tx) => {
+    const session = await tx.tableSession.findFirst({
+      where: { id: sessionId, cafeId: auth.activeCafeId },
+    });
+    if (!session) {
+      throw new AppError(404, 'NOT_FOUND', 'Table session not found.');
+    }
+    if (session.closedAt !== null) {
+      throw new AppError(409, 'TABLE_SESSION_CLOSED', 'Table session is already closed.');
+    }
+    const updated = await tx.tableSession.update({
+      where: { id: session.id },
+      data: { closedAt: new Date(), closedReason: 'STAFF_CLOSED' },
+    });
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'table_session.closed_manually',
+      entityType: 'table_session',
+      entityId: session.id,
+    });
+    return updated;
   });
 }
 

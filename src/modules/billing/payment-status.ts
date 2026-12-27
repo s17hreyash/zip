@@ -77,6 +77,7 @@ export interface DiscountableLineInput {
   unitPricePaiseSnapshot: number;
   modifiersTotalPaise: number;
   quantity: number;
+  removedQuantity?: number;
   taxRateBpsSnapshot: number;
 }
 
@@ -114,7 +115,7 @@ export function allocateDiscountAcrossLines(input: {
   discountValue: number;
 }): DiscountCalculationResult {
   const lineBases = input.lines.map(
-    (l) => (l.unitPricePaiseSnapshot + l.modifiersTotalPaise) * l.quantity,
+    (l) => (l.unitPricePaiseSnapshot + l.modifiersTotalPaise) * Math.max(0, l.quantity - (l.removedQuantity ?? 0)),
   );
   const subtotalPaise = lineBases.reduce((sum, b) => sum + b, 0);
 

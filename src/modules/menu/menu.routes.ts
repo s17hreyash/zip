@@ -44,6 +44,13 @@ const createItemSchema = z
     gstRateBps: z.number().int().min(0).max(2800).nullable().optional(),
     hsnSacCode: z.string().trim().max(16).nullable().optional(),
     prepTimeMin: z.number().int().min(1).max(120).optional(),
+    shortCode: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9]{1,10}$/, 'shortCode must be 1-10 letters or numbers.')
+      .nullable()
+      .optional(),
+    isFavourite: z.boolean().optional(),
     isVeg: z.boolean().nullable().optional(),
     sortOrder: z.number().int().min(0).optional(),
     modifierGroupIds: z.array(z.string().uuid()).max(20).optional(),
@@ -59,6 +66,13 @@ const updateItemSchema = z
     gstRateBps: z.number().int().min(0).max(2800).nullable().optional(),
     hsnSacCode: z.string().trim().max(16).nullable().optional(),
     prepTimeMin: z.number().int().min(1).max(120).optional(),
+    shortCode: z
+      .string()
+      .trim()
+      .regex(/^[A-Za-z0-9]{1,10}$/, 'shortCode must be 1-10 letters or numbers.')
+      .nullable()
+      .optional(),
+    isFavourite: z.boolean().optional(),
     isVeg: z.boolean().nullable().optional(),
     isArchived: z.boolean().optional(),
     sortOrder: z.number().int().min(0).optional(),

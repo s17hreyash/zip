@@ -135,6 +135,17 @@ flowchart LR
   - First print returns `isDuplicate: false` and `"TEST BILL - NOT A TAX INVOICE"`; reprint returns `isDuplicate: true` (`DUPLICATE`) and logs `print.*_reprinted` in `audit_logs`.
   - Table grid classifies tables accurately as `FREE`, `RUNNING`, and `UNPAID` with strict cafe isolation.
 
+### **M7.6 — Fast Table Service (Completed)**
+- **Depends on:** M7.5.
+- **Scope:** Table area grouping (`cafe_tables.area`), menu short codes & favourites (`menu_items.short_code` unique per cafe, `is_favourite`), incremental table KOT rounds (`POST /staff/tables/:tableId/orders`, `POST /staff/table-sessions/:sessionId/print-kot` printing **only new unprinted items** via `order_items.kot_printed_at`), pre-bill item removal/reduction (`POST /staff/orders/:orderId/items/:orderItemId/adjust` with `order.item_void` permission, mandatory reason, immutable `removed_quantity`, recalculated tax/totals, `audit_logs`, and kitchen SSE event), table lifecycle **`Free` → `Running` → `Bill printed` → `Paid`** (`table_sessions.bill_printed_at`, print bill before settling, cash received + live change calculation), move running bill to another free table (`POST /staff/table-sessions/:sessionId/move`, deadlock-free UUID lock order, occupied/cross-cafe guards), one billing workspace (Floor by area / Order with categories, favourites, search, short codes, `2*CODE` & keyboard shortcuts / sticky running bill with state-driven actions only), and remaining-balance fix on part-paid standalone orders (`paidPaise`, `waivedPaise`, `remainingPaise` + `expectedRemainingPaise`).
+- **Runnable Acceptance Tests:**
+  - `cafe_tables.area`, uppercase case-insensitive unique `short_code` (`409 DUPLICATE_SHORT_CODE`), and `is_favourite` appear in published menu & table overview.
+  - Opening a table and adding rounds 1 & 2 reuses the same running `table_session`; each `print-kot` prints **only new items** (`409 NO_NEW_ITEMS_FOR_KOT` when nothing new exists).
+  - Pre-bill item reduction/removal denies `BARISTA_STAFF` (`403`), lets `MANAGER`/`OWNER` adjust with reason, updates totals & taxes using `activeQuantity`, logs `order.item_adjusted` & emits `ITEM_ADJUSTED` kitchen event, and is blocked (`409`) once invoiced.
+  - Table state progresses cleanly: `FREE` → `RUNNING` → `BILL_PRINTED` (without paying) → `PAID` → `FREE` (after `Clear Table`).
+  - Moving a running bill updates `table_sessions` + `orders`, emits `MOVED_TABLE` kitchen event, writes `audit_logs`, rejects occupied (`409`) & cross-cafe (`404`) targets.
+  - Part-paid standalone orders expose `paidPaise`/`waivedPaise`/`remainingPaise` on staff orders; Cash/UPI buttons display remaining balance and stale `expectedRemainingPaise` returns `409 BILL_CHANGED`.
+
 ### **M8 — Offline Counter Billing, PIN Unlock & Sync Reconciliation**
 - **Depends on:** M6, M7.
 - **Scope:** Device offline PIN enrollment + `sync-auth` revocation + clock-tamper guard; PWA IndexedDB menu snapshot + outbox + per-device monotonic invoice series + `navigator.storage.persist()` + unsynced count badge + logout/`beforeunload` warnings; `POST /staff/offline-sync/bills` (idempotent, **never rejects unknown menu version**, creates `price_mismatch_flags`), Manager mismatch acknowledgement.

@@ -200,8 +200,8 @@ export async function setCafeOnlineOverride(
 export async function listTables(prisma: PrismaClient, cafeId: string) {
   return prisma.cafeTable.findMany({
     where: { cafeId },
-    select: { id: true, cafeId: true, tableLabel: true, isActive: true },
-    orderBy: { tableLabel: 'asc' },
+    select: { id: true, cafeId: true, tableLabel: true, area: true, isActive: true },
+    orderBy: [{ area: 'asc' }, { tableLabel: 'asc' }],
   });
 }
 
@@ -209,6 +209,7 @@ export async function createTable(
   prisma: PrismaClient,
   auth: StaffAuthContext,
   tableLabel: string,
+  area = 'Main',
 ) {
   const existing = await prisma.cafeTable.findUnique({
     where: { cafeId_tableLabel: { cafeId: auth.activeCafeId, tableLabel } },
@@ -222,7 +223,7 @@ export async function createTable(
 
   return prisma.$transaction(async (tx) => {
     const table = await tx.cafeTable.create({
-      data: { cafeId: auth.activeCafeId, tableLabel, qrTokenHash },
+      data: { cafeId: auth.activeCafeId, tableLabel, area, qrTokenHash },
     });
     await writeAuditLog(tx, {
       cafeId: auth.activeCafeId,
@@ -231,11 +232,12 @@ export async function createTable(
       action: 'table.created',
       entityType: 'cafe_table',
       entityId: table.id,
-      metadata: { tableLabel },
+      metadata: { tableLabel, area },
     });
     return {
       id: table.id,
       tableLabel: table.tableLabel,
+      area: table.area,
       isActive: table.isActive,
       qrToken: rawQrToken,
     };
@@ -246,7 +248,7 @@ export async function updateTable(
   prisma: PrismaClient,
   auth: StaffAuthContext,
   tableId: string,
-  input: { tableLabel?: string; isActive?: boolean },
+  input: { tableLabel?: string; area?: string; isActive?: boolean },
 ) {
   const existing = await prisma.cafeTable.findFirst({
     where: { id: tableId, cafeId: auth.activeCafeId },
@@ -266,7 +268,7 @@ export async function updateTable(
     const updated = await tx.cafeTable.update({
       where: { id: existing.id },
       data: input,
-      select: { id: true, cafeId: true, tableLabel: true, isActive: true },
+      select: { id: true, cafeId: true, tableLabel: true, area: true, isActive: true },
     });
     await writeAuditLog(tx, {
       cafeId: auth.activeCafeId,
@@ -276,8 +278,8 @@ export async function updateTable(
       entityType: 'cafe_table',
       entityId: existing.id,
       metadata: {
-        before: { tableLabel: existing.tableLabel, isActive: existing.isActive },
-        after: { tableLabel: updated.tableLabel, isActive: updated.isActive },
+        before: { tableLabel: existing.tableLabel, area: existing.area, isActive: existing.isActive },
+        after: { tableLabel: updated.tableLabel, area: updated.area, isActive: updated.isActive },
       },
     });
     return updated;

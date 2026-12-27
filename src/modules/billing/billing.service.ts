@@ -203,6 +203,7 @@ function computeTableSessionTotals(session: {
       unitPricePaiseSnapshot: number;
       modifiersTotalPaise: number;
       quantity: number;
+      removedQuantity?: number;
       taxRateBpsSnapshot: number;
     }>;
   }>;
@@ -212,7 +213,8 @@ function computeTableSessionTotals(session: {
   );
   const allItems = activeOrders.flatMap((o) => o.items);
   const subtotalPaise = allItems.reduce(
-    (sum, l) => sum + (l.unitPricePaiseSnapshot + l.modifiersTotalPaise) * l.quantity,
+    (sum, l) =>
+      sum + (l.unitPricePaiseSnapshot + l.modifiersTotalPaise) * Math.max(0, l.quantity - (l.removedQuantity ?? 0)),
     0,
   );
   const deliveryFeePaise = activeOrders.reduce((sum, o) => sum + o.deliveryFeePaise, 0);
@@ -1843,7 +1845,9 @@ async function computeDayEndFigures(
         (sum, o) =>
           sum +
           o.items.reduce(
-            (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+            (isum, i) =>
+              isum +
+              (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * Math.max(0, i.quantity - i.removedQuantity),
             0,
           ),
         0,
@@ -2081,9 +2085,9 @@ export async function listTableSessions(
       ...(options.unpaidOnly ? { paymentStatus: { in: unpaidStatuses } } : {}),
     },
     include: {
-      table: { select: { tableLabel: true } },
+      table: { select: { tableLabel: true, area: true } },
       orders: {
-        include: { items: true },
+        include: { items: { include: { modifiers: true } } },
         orderBy: { createdAt: 'asc' },
       },
       payments: {
@@ -2112,7 +2116,19 @@ export async function listTableSessions(
       (sum, o) =>
         sum +
         o.items.reduce(
-          (isum, i) => isum + (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * i.quantity,
+          (isum, i) =>
+            isum +
+            (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * Math.max(0, i.quantity - i.removedQuantity),
+          0,
+        ),
+      0,
+    );
+    const unprintedKotItemCount = activeOrders.reduce(
+      (sum, o) =>
+        sum +
+        o.items.reduce(
+          (isum, i) =>
+            isum + (i.kotPrintedAt === null && i.quantity - i.removedQuantity > 0 ? i.quantity - i.removedQuantity : 0),
           0,
         ),
       0,
@@ -2139,8 +2155,10 @@ export async function listTableSessions(
       id: s.id,
       tableId: s.tableId,
       tableLabel: s.table.tableLabel,
+      area: s.table.area,
       openedAt: s.openedAt.toISOString(),
       lastActivityAt: s.lastActivityAt.toISOString(),
+      billPrintedAt: s.billPrintedAt?.toISOString() ?? null,
       closedAt: s.closedAt?.toISOString() ?? null,
       closedReason: s.closedReason,
       paymentStatus: s.paymentStatus,
@@ -2154,12 +2172,31 @@ export async function listTableSessions(
       paidPaise,
       waivedPaise,
       remainingPaise,
+      unprintedKotItemCount,
       orderCount: activeOrders.length,
       orders: activeOrders.map((o) => ({
         orderId: o.id,
         orderNumber: o.orderNumber,
         orderStatus: o.orderStatus,
         totalPaise: o.totalPaise,
+        items: o.items.map((it) => ({
+          id: it.id,
+          orderId: o.id,
+          name: it.itemNameSnapshot,
+          quantity: it.quantity,
+          removedQuantity: it.removedQuantity,
+          activeQuantity: Math.max(0, it.quantity - it.removedQuantity),
+          kotPrintedAt: it.kotPrintedAt?.toISOString() ?? null,
+          unitPricePaise: it.unitPricePaiseSnapshot,
+          modifiersTotalPaise: it.modifiersTotalPaise,
+          lineTotalPaise: it.lineTotalPaise,
+          itemNote: it.itemNote,
+          modifiers: it.modifiers.map((m) => ({
+            groupName: m.groupNameSnapshot,
+            optionName: m.optionNameSnapshot,
+            priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+          })),
+        })),
       })),
       invoice: inv
         ? {
@@ -2765,6 +2802,20 @@ export async function prepareOrderPrint(
       metadata: { paperWidthMm: input.paperWidthMm, isDuplicate, type: input.type },
     });
 
+    const printedAt = new Date();
+    if (input.type === 'KOT') {
+      const unprintedIds = order.items
+        .filter((it) => it.kotPrintedAt === null && it.quantity - it.removedQuantity > 0)
+        .map((it) => it.id);
+      if (unprintedIds.length > 0) {
+        await tx.orderItem.updateMany({
+          where: { cafeId: auth.activeCafeId, id: { in: unprintedIds } },
+          data: { kotPrintedAt: printedAt },
+        });
+      }
+    }
+
+    const activeItems = order.items.filter((it) => it.quantity - it.removedQuantity > 0);
     const taxConfirmed = Boolean(cafe.settings?.taxEnabled && cafe.gstin);
     const inv = order.invoices[0] ?? null;
     const cgstPaise = order.items.reduce((sum, i) => sum + i.cgstPaiseSnapshot, 0);
@@ -2797,9 +2848,9 @@ export async function prepareOrderPrint(
         status: p.status,
         amountPaise: p.amountPaise,
       })),
-      items: order.items.map((it) => ({
+      items: activeItems.map((it) => ({
         name: it.itemNameSnapshot,
-        quantity: it.quantity,
+        quantity: it.quantity - it.removedQuantity,
         unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
         lineTotalPaise: it.lineTotalPaise,
         itemNote: it.itemNote,
@@ -2809,7 +2860,126 @@ export async function prepareOrderPrint(
           priceDeltaPaise: m.priceDeltaPaiseSnapshot,
         })),
       })),
-      printedAt: new Date().toISOString(),
+      printedAt: printedAt.toISOString(),
+    };
+  });
+}
+
+/**
+ * Prints ONLY new (unprinted) active items for a running table session.
+ * Marks those items kotPrintedAt = now inside the transaction so the next round prints only new additions.
+ * Returns 409 NO_NEW_ITEMS_FOR_KOT when no new unprinted items exist.
+ */
+export async function prepareTableSessionKotPrint(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  sessionId: string,
+  input: { paperWidthMm: 58 | 80 },
+) {
+  return prisma.$transaction(async (tx) => {
+    const found = await tx.tableSession.findFirst({
+      where: { id: sessionId, cafeId: auth.activeCafeId },
+      select: { id: true },
+    });
+    if (!found) {
+      throw new AppError(404, 'NOT_FOUND', 'Table session not found.');
+    }
+    await tx.$queryRaw`SELECT id FROM table_sessions WHERE id = ${found.id}::uuid AND cafe_id = ${auth.activeCafeId}::uuid FOR UPDATE`;
+
+    const session = await tx.tableSession.findUniqueOrThrow({
+      where: { id: found.id },
+      include: {
+        table: { select: { tableLabel: true, area: true } },
+        orders: {
+          include: { items: { include: { modifiers: true } } },
+          orderBy: { createdAt: 'asc' },
+        },
+      },
+    });
+
+    const cafe = await tx.cafe.findUniqueOrThrow({
+      where: { id: auth.activeCafeId },
+      select: { name: true, address: true, phone: true, gstin: true },
+    });
+
+    const activeOrders = session.orders.filter(
+      (o) => !(ACTIVE_ORDER_EXCLUDE as readonly string[]).includes(o.orderStatus),
+    );
+    const unprintedItems = activeOrders.flatMap((o) =>
+      o.items
+        .filter((it) => it.kotPrintedAt === null && it.quantity - it.removedQuantity > 0)
+        .map((it) => ({
+          id: it.id,
+          orderNumber: o.orderNumber,
+          name: it.itemNameSnapshot,
+          quantity: it.quantity - it.removedQuantity,
+          unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
+          lineTotalPaise: it.lineTotalPaise,
+          itemNote: it.itemNote,
+          modifiers: it.modifiers.map((m) => ({
+            groupName: m.groupNameSnapshot,
+            optionName: m.optionNameSnapshot,
+            priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+          })),
+        })),
+    );
+
+    if (unprintedItems.length === 0) {
+      throw new AppError(
+        409,
+        'NO_NEW_ITEMS_FOR_KOT',
+        'No new items to send to the kitchen for this table.',
+      );
+    }
+
+    const now = new Date();
+    await tx.orderItem.updateMany({
+      where: {
+        cafeId: auth.activeCafeId,
+        id: { in: unprintedItems.map((i) => i.id) },
+      },
+      data: { kotPrintedAt: now },
+    });
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'print.kot_printed',
+      entityType: 'table_session',
+      entityId: session.id,
+      metadata: {
+        paperWidthMm: input.paperWidthMm,
+        itemCount: unprintedItems.reduce((sum, i) => sum + i.quantity, 0),
+        orderNumbers: [...new Set(unprintedItems.map((i) => i.orderNumber))],
+      },
+    });
+
+    return {
+      target: 'TABLE_SESSION' as const,
+      type: 'KOT' as const,
+      paperWidthMm: input.paperWidthMm,
+      isDuplicate: false,
+      billNotice: 'KITCHEN ORDER TICKET (NEW ITEMS)',
+      cafe: { name: cafe.name, address: cafe.address, phone: cafe.phone, gstin: cafe.gstin },
+      orderNumber: [...new Set(unprintedItems.map((i) => i.orderNumber))].join(', '),
+      channel: 'TABLE_QR' as const,
+      tableLabel: session.table.tableLabel,
+      customerName: null,
+      customerNote: null,
+      invoiceNumber: null,
+      issuedAt: now.toISOString(),
+      paymentStatus: session.paymentStatus,
+      subtotalPaise: 0,
+      discountPaise: 0,
+      deliveryFeePaise: 0,
+      cgstPaise: 0,
+      sgstPaise: 0,
+      taxTotalPaise: 0,
+      totalPaise: 0,
+      payments: [],
+      items: unprintedItems.map(({ id: _id, orderNumber: _on, ...rest }) => rest),
+      printedAt: now.toISOString(),
     };
   });
 }
@@ -2852,6 +3022,15 @@ export async function prepareTableSessionPrint(
       select: { id: true },
     });
     const isDuplicate = Boolean(priorPrint);
+    const printedAt = new Date();
+
+    // Stamp billPrintedAt on first pre-bill print WITHOUT forcing invoice or payment (Free -> Running -> Bill printed -> Paid).
+    if (session.billPrintedAt === null) {
+      await tx.tableSession.update({
+        where: { id: session.id },
+        data: { billPrintedAt: printedAt },
+      });
+    }
 
     await writeAuditLog(tx, {
       cafeId: auth.activeCafeId,
@@ -2902,20 +3081,141 @@ export async function prepareTableSessionPrint(
         amountPaise: p.amountPaise,
       })),
       items: activeOrders.flatMap((o) =>
-        o.items.map((it) => ({
-          name: it.itemNameSnapshot,
-          quantity: it.quantity,
-          unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
-          lineTotalPaise: it.lineTotalPaise,
-          itemNote: it.itemNote,
-          modifiers: it.modifiers.map((m) => ({
-            groupName: m.groupNameSnapshot,
-            optionName: m.optionNameSnapshot,
-            priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+        o.items
+          .filter((it) => it.quantity - it.removedQuantity > 0)
+          .map((it) => ({
+            name: it.itemNameSnapshot,
+            quantity: it.quantity - it.removedQuantity,
+            unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
+            lineTotalPaise: it.lineTotalPaise,
+            itemNote: it.itemNote,
+            modifiers: it.modifiers.map((m) => ({
+              groupName: m.groupNameSnapshot,
+              optionName: m.optionNameSnapshot,
+              priceDeltaPaise: m.priceDeltaPaiseSnapshot,
+            })),
           })),
-        })),
       ),
-      printedAt: new Date().toISOString(),
+      printedAt: printedAt.toISOString(),
+    };
+  });
+}
+
+/**
+ * Moves an open table session (and all its orders) to another active free table.
+ * Locks both tables in sorted UUID order to guarantee deadlock-free concurrency.
+ */
+export async function moveTableSession(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  sessionId: string,
+  input: { targetTableId: string; reason?: string | undefined },
+) {
+  return prisma.$transaction(async (tx) => {
+    const initial = await tx.tableSession.findFirst({
+      where: { id: sessionId, cafeId: auth.activeCafeId },
+      select: { id: true, tableId: true, closedAt: true },
+    });
+    if (!initial) {
+      throw new AppError(404, 'NOT_FOUND', 'Table session not found.');
+    }
+    if (initial.closedAt !== null) {
+      throw new AppError(409, 'TABLE_SESSION_CLOSED', 'Closed table sessions cannot be moved.');
+    }
+    if (initial.tableId === input.targetTableId) {
+      throw new AppError(400, 'SAME_TABLE', 'Source and target tables must be different.');
+    }
+
+    const targetLookup = await tx.cafeTable.findFirst({
+      where: { id: input.targetTableId, cafeId: auth.activeCafeId, isActive: true },
+      select: { id: true, tableLabel: true },
+    });
+    if (!targetLookup) {
+      throw new AppError(404, 'NOT_FOUND', 'Target table not found.');
+    }
+
+    // Deadlock-free locking in deterministic UUID order
+    const lockIds = [initial.tableId, input.targetTableId].sort();
+    for (const tid of lockIds) {
+      await tx.$queryRaw`SELECT id FROM cafe_tables WHERE id = ${tid}::uuid AND cafe_id = ${auth.activeCafeId}::uuid FOR UPDATE`;
+    }
+
+    const session = await tx.tableSession.findUniqueOrThrow({
+      where: { id: initial.id },
+      include: {
+        table: { select: { id: true, tableLabel: true } },
+        orders: { select: { id: true, orderStatus: true } },
+      },
+    });
+    if (session.closedAt !== null) {
+      throw new AppError(409, 'TABLE_SESSION_CLOSED', 'Closed table sessions cannot be moved.');
+    }
+
+    const occupied = await tx.tableSession.findFirst({
+      where: { cafeId: auth.activeCafeId, tableId: input.targetTableId, closedAt: null },
+      select: { id: true },
+    });
+    if (occupied) {
+      throw new AppError(
+        409,
+        'TARGET_TABLE_OCCUPIED',
+        `Table ${targetLookup.tableLabel} already has an open bill.`,
+      );
+    }
+
+    const now = new Date();
+    await tx.tableSession.update({
+      where: { id: session.id },
+      data: { tableId: input.targetTableId, lastActivityAt: now },
+    });
+    await tx.order.updateMany({
+      where: { cafeId: auth.activeCafeId, tableSessionId: session.id },
+      data: { tableId: input.targetTableId },
+    });
+
+    const activeOrders = session.orders.filter(
+      (o) => !(ACTIVE_ORDER_EXCLUDE as readonly string[]).includes(o.orderStatus),
+    );
+    const eventReason = input.reason?.trim()
+      ? `MOVED_TABLE: ${session.table.tableLabel} -> ${targetLookup.tableLabel} (${input.reason.trim()})`
+      : `MOVED_TABLE: ${session.table.tableLabel} -> ${targetLookup.tableLabel}`;
+
+    for (const ord of activeOrders) {
+      await tx.orderStatusEvent.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          orderId: ord.id,
+          fromStatus: ord.orderStatus,
+          toStatus: ord.orderStatus,
+          actorType: 'staff',
+          actorUserId: auth.userId,
+          reason: eventReason,
+        },
+      });
+    }
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'table_session.moved',
+      entityType: 'table_session',
+      entityId: session.id,
+      reason: input.reason?.trim() || null,
+      metadata: {
+        fromTableId: session.table.id,
+        fromTableLabel: session.table.tableLabel,
+        toTableId: targetLookup.id,
+        toTableLabel: targetLookup.tableLabel,
+        orderCount: session.orders.length,
+      },
+    });
+
+    return {
+      sessionId: session.id,
+      tableId: targetLookup.id,
+      tableLabel: targetLookup.tableLabel,
+      fromTableLabel: session.table.tableLabel,
     };
   });
 }
@@ -2924,12 +3224,16 @@ export async function getTablesOverview(prisma: PrismaClient, auth: StaffAuthCon
   const [tables, allSessions] = await Promise.all([
     prisma.cafeTable.findMany({
       where: { cafeId: auth.activeCafeId, isActive: true },
-      select: { id: true, tableLabel: true },
+      select: { id: true, tableLabel: true, area: true },
     }),
     listTableSessions(prisma, auth, { unpaidOnly: false }),
   ]);
 
-  tables.sort((a, b) => a.tableLabel.localeCompare(b.tableLabel, undefined, { numeric: true }));
+  tables.sort((a, b) => {
+    const areaCmp = a.area.localeCompare(b.area, undefined, { numeric: true });
+    if (areaCmp !== 0) return areaCmp;
+    return a.tableLabel.localeCompare(b.tableLabel, undefined, { numeric: true });
+  });
 
   const sessionsByTable = new Map<string, typeof allSessions>();
   for (const s of allSessions) {
@@ -2938,29 +3242,51 @@ export async function getTablesOverview(prisma: PrismaClient, auth: StaffAuthCon
     sessionsByTable.set(s.tableId, arr);
   }
 
+  const nowMs = Date.now();
   return tables.map((t) => {
     const rows = sessionsByTable.get(t.id) ?? [];
     const activeSession = rows.find((s) => s.closedAt === null) ?? null;
-    const unpaidSessions = rows.filter((s) =>
-      UNPAID_TABLE_STATUSES.includes(s.paymentStatus) && s.orderCount > 0,
+    const unpaidSessions = rows.filter(
+      (s) => UNPAID_TABLE_STATUSES.includes(s.paymentStatus) && s.orderCount > 0,
     );
-    const hasRunningOrder = Boolean(
-      activeSession &&
+    const totalUnpaidPaise = unpaidSessions.reduce((sum, s) => sum + s.remainingPaise, 0);
+
+    let state: 'FREE' | 'RUNNING' | 'UNPAID' | 'BILL_PRINTED' | 'PAID' = 'FREE';
+    if (activeSession && activeSession.orderCount > 0) {
+      if (
+        activeSession.remainingPaise === 0 &&
+        (activeSession.paymentStatus === 'PAID' || activeSession.paymentStatus === 'WAIVED')
+      ) {
+        state = 'PAID';
+      } else if (activeSession.billPrintedAt !== null) {
+        state = 'BILL_PRINTED';
+      } else if (
         activeSession.orders.some((o) =>
           (KITCHEN_RUNNING_STATUSES as readonly string[]).includes(o.orderStatus),
-        ),
-    );
-    const state: 'FREE' | 'RUNNING' | 'UNPAID' = hasRunningOrder
-      ? 'RUNNING'
-      : unpaidSessions.length > 0
-        ? 'UNPAID'
-        : 'FREE';
-    const totalUnpaidPaise = unpaidSessions.reduce((sum, s) => sum + s.remainingPaise, 0);
+        )
+      ) {
+        state = 'RUNNING';
+      } else {
+        state = 'UNPAID';
+      }
+    } else if (unpaidSessions.length > 0) {
+      state = unpaidSessions.some((s) => s.billPrintedAt !== null) ? 'BILL_PRINTED' : 'UNPAID';
+    }
+
+    const seatedAt = activeSession?.openedAt ?? unpaidSessions[0]?.openedAt ?? null;
+    const seatedMinutes = seatedAt
+      ? Math.max(0, Math.floor((nowMs - new Date(seatedAt).getTime()) / 60_000))
+      : null;
 
     return {
       id: t.id,
       tableLabel: t.tableLabel,
+      area: t.area,
       state,
+      seatedAt,
+      seatedMinutes,
+      unprintedKotItemCount: activeSession?.unprintedKotItemCount ?? 0,
+      currentAmountPaise: activeSession ? activeSession.totalPaise : totalUnpaidPaise,
       totalUnpaidPaise,
       activeSession,
       unpaidSessions,

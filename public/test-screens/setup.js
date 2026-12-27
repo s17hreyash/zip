@@ -21,7 +21,7 @@
     const tblBox = $('tblList');
     clear(tblBox);
     for (const t of tbls.tables || []) {
-      tblBox.appendChild(el('div', { text: `Table ${t.tableLabel} (${t.isActive ? 'ACTIVE' : 'INACTIVE'})` }));
+      tblBox.appendChild(el('div', { text: `Table ${t.tableLabel} — ${t.area || 'Main'} (${t.isActive ? 'ACTIVE' : 'INACTIVE'})` }));
     }
 
     const catSel = $('setupCatSelect');
@@ -66,12 +66,13 @@
 
   $('addTblBtn').addEventListener('click', async () => {
     try {
+      const area = $('setupTblArea').value.trim() || 'Main';
       const res = await api('/api/v1/staff/tables', {
         method: 'POST',
-        body: { tableLabel: $('setupTblLabel').value.trim() },
+        body: { tableLabel: $('setupTblLabel').value.trim(), area },
       });
       const url = `${window.location.origin}/test/customer?cafe=${encodeURIComponent(currentCafeSlug)}&table=${encodeURIComponent(res.qrToken)}`;
-      showStatus($('status'), `Table ${res.tableLabel} created! Customer QR URL: ${url}`, 'ok');
+      showStatus($('status'), `Table ${res.tableLabel} (${res.area}) created! Customer QR URL: ${url}`, 'ok');
       await refresh();
     } catch (e) { showStatus($('status'), e.message, 'err'); }
   });
@@ -98,6 +99,7 @@
     try {
       const rs = Number($('setupItemRs').value);
       if (!Number.isFinite(rs) || rs <= 0) throw new Error('Enter a valid price in Rs.');
+      const shortCode = $('setupItemCode').value.trim() || undefined;
       await api('/api/v1/staff/menu/items', {
         method: 'POST',
         body: {
@@ -105,8 +107,14 @@
           name: $('setupItemName').value.trim(),
           basePricePaise: Math.round(rs * 100),
           prepTimeMin: 3,
+          ...(shortCode ? { shortCode } : {}),
+          isFavourite: $('setupItemFav').checked,
         },
       });
+      $('setupItemName').value = '';
+      $('setupItemRs').value = '';
+      $('setupItemCode').value = '';
+      $('setupItemFav').checked = false;
       showStatus($('status'), 'Item added! Click Publish Menu to make it live.', 'ok');
     } catch (e) { showStatus($('status'), e.message, 'err'); }
   });

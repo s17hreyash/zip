@@ -102,12 +102,14 @@ const onlineOverrideSchema = z
 const createTableSchema = z
   .object({
     tableLabel: z.string().trim().min(1).max(30),
+    area: z.string().trim().min(1).max(40).optional(),
   })
   .strict();
 
 const updateTableSchema = z
   .object({
     tableLabel: z.string().trim().min(1).max(30).optional(),
+    area: z.string().trim().min(1).max(40).optional(),
     isActive: z.boolean().optional(),
   })
   .strict();
@@ -235,7 +237,12 @@ export async function registerCafeRoutes(
       if (!parsed.success) {
         throw new AppError(400, 'VALIDATION_ERROR', 'Invalid table payload.');
       }
-      const table = await createTable(deps.prisma, req.staffAuth!, parsed.data.tableLabel);
+      const table = await createTable(
+        deps.prisma,
+        req.staffAuth!,
+        parsed.data.tableLabel,
+        parsed.data.area ?? 'Main',
+      );
       return reply.code(201).send({ data: table, meta: { requestId: req.id } });
     },
   );
