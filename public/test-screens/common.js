@@ -244,5 +244,158 @@
     });
   }
 
-  window.ZipTest = { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog };
+  const CHANNEL_LABELS = {
+    DINE_IN: 'Dine-in',
+    TAKEAWAY: 'Takeaway',
+    COUNTER: 'Counter',
+    TABLE_QR: 'QR order',
+    PRE_ARRIVAL: 'Pre-order',
+    DELIVERY: 'Delivery',
+  };
+
+  const ORDER_STATUS_LABELS = {
+    PENDING_ACK: 'New order',
+    PENDING_ACCEPTANCE: 'Needs approval',
+    NOT_YET: 'Not yet',
+    PREPARING: 'Preparing',
+    READY: 'Ready',
+    OUT_FOR_DELIVERY: 'Out for delivery',
+    COMPLETED: 'Completed',
+    CANCELLED: 'Cancelled',
+    REJECTED: 'Rejected',
+    EXPIRED: 'Expired',
+  };
+
+  const PAYMENT_STATUS_LABELS = {
+    UNPAID: 'Unpaid',
+    PENDING_VERIFICATION: 'Verifying',
+    PARTIALLY_PAID: 'Part paid',
+    PAID: 'Paid',
+    FAILED: 'Failed',
+    VOIDED: 'Voided',
+    WAIVED: 'Waived',
+    REFUND_PENDING: 'Refund due',
+    REFUNDED: 'Refunded',
+  };
+
+  const ROLE_LABELS = {
+    OWNER: 'Owner',
+    MANAGER: 'Manager',
+    BARISTA_STAFF: 'Staff',
+  };
+
+  function channelLabel(ch) {
+    return CHANNEL_LABELS[ch] || ch || '';
+  }
+
+  function orderStatusLabel(st) {
+    return ORDER_STATUS_LABELS[st] || st || '';
+  }
+
+  function paymentStatusLabel(st) {
+    return PAYMENT_STATUS_LABELS[st] || st || '';
+  }
+
+  function roleLabel(role) {
+    return ROLE_LABELS[role] || 'Staff';
+  }
+
+  function formatStaffLabel(fullName, role) {
+    const rLabel = roleLabel(role);
+    const cleanName = String(fullName || '').trim();
+    if (!cleanName || cleanName.toLowerCase() === rLabel.toLowerCase()) {
+      return rLabel;
+    }
+    return `${cleanName} · ${rLabel}`;
+  }
+
+  function formatLocalTime(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+
+  function isSameLocalDay(iso) {
+    if (!iso) return false;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return false;
+    const now = new Date();
+    return (
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    );
+  }
+
+  function formatItemSummary(it) {
+    const activeQty = it.activeQuantity ?? it.quantity;
+    const removedQty = it.removedQuantity ?? 0;
+    if (it.isCancelled || activeQty === 0) {
+      return `${it.name} (Cancelled)`;
+    }
+    if (removedQty > 0) {
+      return `${activeQty}x ${it.name} (${removedQty} cancelled)`;
+    }
+    return `${activeQty}x ${it.name}`;
+  }
+
+  function populatePhysicalDevices(selectEl, devices, storageKey) {
+    const physical = (devices || []).filter((d) => d.status === 'ACTIVE' && !d.isVirtualOnline);
+    const prevUi = selectEl.value;
+    let saved = '';
+    try {
+      saved = window.localStorage.getItem(storageKey) || '';
+    } catch {
+      saved = '';
+    }
+    clear(selectEl);
+    if (physical.length === 0) {
+      selectEl.appendChild(el('option', { value: '', text: 'No physical device (add in Setup)' }));
+      selectEl.disabled = true;
+      return '';
+    }
+    selectEl.disabled = false;
+    for (const d of physical) {
+      selectEl.appendChild(el('option', { value: d.id, text: `${d.label} (${d.deviceCode})` }));
+    }
+    const pick = [prevUi, saved].find((id) => id && physical.some((d) => d.id === id)) || physical[0].id;
+    selectEl.value = pick;
+    try {
+      window.localStorage.setItem(storageKey, pick);
+    } catch {
+      // ignore storage errors
+    }
+    return pick;
+  }
+
+  function saveSelectedDevice(storageKey, deviceId) {
+    if (!deviceId) return;
+    try {
+      window.localStorage.setItem(storageKey, deviceId);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  window.ZipTest = {
+    el,
+    clear,
+    formatPaise,
+    uuid,
+    api,
+    onUnauthorized,
+    showStatus,
+    openDialog,
+    channelLabel,
+    orderStatusLabel,
+    paymentStatusLabel,
+    roleLabel,
+    formatStaffLabel,
+    formatLocalTime,
+    isSameLocalDay,
+    formatItemSummary,
+    populatePhysicalDevices,
+    saveSelectedDevice,
+  };
 })();

@@ -1,6 +1,6 @@
 /* .ZIP Setup Screen. Strictly textContent, CSP-safe, 401 session-expired handling (keeps unsent inputs). */
 (function () {
-  const { el, clear, api, onUnauthorized, showStatus } = window.ZipTest;
+  const { el, clear, api, onUnauthorized, showStatus, formatStaffLabel } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
   let currentCafeSlug = '';
   let isAuthenticated = false;
@@ -33,8 +33,8 @@
 
     const devBox = $('devList');
     clear(devBox);
-    for (const d of devs.devices || []) {
-      devBox.appendChild(el('div', { class: 'setup-list-item', text: `${d.label} (${d.deviceCode}) — ${d.status}` }));
+    for (const d of (devs.devices || []).filter((x) => !x.isVirtualOnline)) {
+      devBox.appendChild(el('div', { class: 'setup-list-item', text: `${d.label} (${d.deviceCode}) — ${d.status === 'ACTIVE' ? 'Active' : 'Revoked'}` }));
     }
 
     const tblBox = $('tblList');
@@ -60,7 +60,7 @@
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Owner or Manager sign-in to configure devices, tables, UPI, and menu.';
     if (me && me.user) {
-      $('staffWho').textContent = `${me.user.fullName} · ${me.role || 'STAFF'}`;
+      $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);
     }
     await refresh();
   }

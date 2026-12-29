@@ -324,7 +324,7 @@ export async function regenerateTableQr(
 
 export async function listDevices(prisma: PrismaClient, cafeId: string) {
   return prisma.device.findMany({
-    where: { cafeId },
+    where: { cafeId, isVirtualOnline: false },
     orderBy: { createdAt: 'asc' },
   });
 }

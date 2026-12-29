@@ -1402,9 +1402,18 @@ async function resolveBillingDevice(
   if (chosenId) {
     const dev = await tx.device.findFirst({
       where: { id: chosenId, cafeId, status: 'ACTIVE' },
-      select: { id: true, deviceCode: true },
+      select: { id: true, deviceCode: true, isVirtualOnline: true },
     });
-    if (dev) return dev;
+    if (dev) {
+      if (requestedDeviceId && dev.isVirtualOnline) {
+        throw new AppError(
+          400,
+          'VIRTUAL_DEVICE_NOT_ALLOWED',
+          'Staff billing cannot use the virtual online device. Select a physical device.',
+        );
+      }
+      return { id: dev.id, deviceCode: dev.deviceCode };
+    }
     if (requestedDeviceId) {
       throw new AppError(404, 'NOT_FOUND', 'Active device not found in this cafe.');
     }
@@ -2928,6 +2937,7 @@ export async function prepareTableSessionKotPrint(
         .map((it) => ({
           id: it.id,
           orderNumber: o.orderNumber,
+          channel: o.channel,
           name: it.itemNameSnapshot,
           quantity: it.quantity - it.removedQuantity,
           unitPricePaise: it.unitPricePaiseSnapshot + it.modifiersTotalPaise,
@@ -2972,6 +2982,9 @@ export async function prepareTableSessionKotPrint(
       },
     });
 
+    const uniqueChannels = [...new Set(unprintedItems.map((i) => i.channel))];
+    const resolvedChannel = uniqueChannels.length === 1 ? uniqueChannels[0]! : 'DINE_IN';
+
     return {
       target: 'TABLE_SESSION' as const,
       type: 'KOT' as const,
@@ -2980,7 +2993,8 @@ export async function prepareTableSessionKotPrint(
       billNotice: 'KITCHEN ORDER TICKET (NEW ITEMS)',
       cafe: { name: cafe.name, address: cafe.address, phone: cafe.phone, gstin: cafe.gstin },
       orderNumber: [...new Set(unprintedItems.map((i) => i.orderNumber))].join(', '),
-      channel: 'TABLE_QR' as const,
+      channel: resolvedChannel,
+      channels: uniqueChannels,
       tableLabel: session.table.tableLabel,
       customerName: null,
       customerNote: null,
@@ -2995,7 +3009,7 @@ export async function prepareTableSessionKotPrint(
       taxTotalPaise: 0,
       totalPaise: 0,
       payments: [],
-      items: unprintedItems.map(({ id: _id, orderNumber: _on, ...rest }) => rest),
+      items: unprintedItems.map(({ id: _id, orderNumber: _on, channel: _ch, ...rest }) => rest),
       printedAt: now.toISOString(),
     };
   });
@@ -3040,6 +3054,7 @@ export async function prepareTableSessionLastKotReprint(
         .filter((it) => it.kotPrintedAt !== null && it.quantity - it.removedQuantity > 0)
         .map((it) => ({
           orderNumber: o.orderNumber,
+          channel: o.channel,
           kotPrintedAtMs: it.kotPrintedAt!.getTime(),
           kotPrintedAtIso: it.kotPrintedAt!.toISOString(),
           name: it.itemNameSnapshot,
@@ -3083,6 +3098,9 @@ export async function prepareTableSessionLastKotReprint(
       },
     });
 
+    const uniqueChannels = [...new Set(latestBatch.map((i) => i.channel))];
+    const resolvedChannel = uniqueChannels.length === 1 ? uniqueChannels[0]! : 'DINE_IN';
+
     return {
       target: 'TABLE_SESSION' as const,
       type: 'KOT' as const,
@@ -3091,7 +3109,8 @@ export async function prepareTableSessionLastKotReprint(
       billNotice: 'KITCHEN ORDER TICKET (DUPLICATE REPRINT)',
       cafe: { name: cafe.name, address: cafe.address, phone: cafe.phone, gstin: cafe.gstin },
       orderNumber: [...new Set(latestBatch.map((i) => i.orderNumber))].join(', '),
-      channel: 'TABLE_QR' as const,
+      channel: resolvedChannel,
+      channels: uniqueChannels,
       tableLabel: session.table.tableLabel,
       customerName: null,
       customerNote: null,
@@ -3106,7 +3125,7 @@ export async function prepareTableSessionLastKotReprint(
       taxTotalPaise: 0,
       totalPaise: 0,
       payments: [],
-      items: latestBatch.map(({ orderNumber: _on, kotPrintedAtMs: _ms, kotPrintedAtIso: _iso, ...rest }) => rest),
+      items: latestBatch.map(({ orderNumber: _on, channel: _ch, kotPrintedAtMs: _ms, kotPrintedAtIso: _iso, ...rest }) => rest),
       printedAt: now.toISOString(),
     };
   });
@@ -3181,6 +3200,9 @@ export async function prepareTableSessionPrint(
     const taxConfirmed = Boolean(cafe.settings?.taxEnabled && cafe.gstin);
     const inv = session.invoices[0] ?? null;
 
+    const uniqueChannels = [...new Set(activeOrders.map((o) => o.channel))];
+    const resolvedChannel = uniqueChannels.length === 1 ? uniqueChannels[0]! : 'DINE_IN';
+
     return {
       target: 'TABLE_SESSION' as const,
       type: 'RECEIPT' as const,
@@ -3189,7 +3211,8 @@ export async function prepareTableSessionPrint(
       billNotice: taxConfirmed ? 'TAX INVOICE' : 'TEST BILL - NOT A TAX INVOICE',
       cafe: { name: cafe.name, address: cafe.address, phone: cafe.phone, gstin: cafe.gstin },
       orderNumber: activeOrders.map((o) => o.orderNumber).join(', '),
-      channel: 'TABLE_QR' as const,
+      channel: resolvedChannel,
+      channels: uniqueChannels,
       tableLabel: session.table.tableLabel,
       customerName: null,
       customerNote: null,

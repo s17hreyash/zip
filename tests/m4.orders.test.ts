@@ -188,6 +188,15 @@ describe('M4 — Orders, Pricing, Idempotency, State Machine, 60s ACK & Table Se
       });
       tableAId = tbl.json().data.id as string;
       tableAQrToken = tbl.json().data.qrToken as string;
+
+      // Register a physical POS device for staff counter orders (virtual WB is disallowed for staff)
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/staff/devices',
+        headers: { origin: ORIGIN },
+        cookies: { zip_staff: ownerCookie },
+        payload: { deviceCode: 'P1', label: 'Counter 1', deviceType: 'SHARED_POS_KITCHEN', osPlatform: 'windows' },
+      });
     } finally {
       await app.close();
     }

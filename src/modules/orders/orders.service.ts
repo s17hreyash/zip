@@ -195,6 +195,44 @@ async function ensureVirtualOnlineDevice(tx: TxClient, cafeId: string) {
   });
 }
 
+async function resolvePhysicalStaffDevice(
+  tx: TxClient,
+  cafeId: string,
+  requestedDeviceId?: string,
+): Promise<{ id: string; deviceCode: string }> {
+  if (requestedDeviceId) {
+    const dev = await tx.device.findFirst({
+      where: { id: requestedDeviceId, cafeId, status: 'ACTIVE' },
+      select: { id: true, deviceCode: true, isVirtualOnline: true },
+    });
+    if (!dev) {
+      throw new AppError(404, 'NOT_FOUND', 'Active device not found in this cafe.');
+    }
+    if (dev.isVirtualOnline) {
+      throw new AppError(
+        400,
+        'VIRTUAL_DEVICE_NOT_ALLOWED',
+        'Staff orders cannot use the virtual online device. Select a physical device.',
+      );
+    }
+    return { id: dev.id, deviceCode: dev.deviceCode };
+  }
+
+  const physical = await tx.device.findFirst({
+    where: { cafeId, status: 'ACTIVE', isVirtualOnline: false },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, deviceCode: true },
+  });
+  if (!physical) {
+    throw new AppError(
+      422,
+      'NO_PHYSICAL_DEVICE',
+      'No active physical device is registered for this cafe. Add a device in Setup.',
+    );
+  }
+  return physical;
+}
+
 async function generateNextOrderNumber(
   tx: TxClient,
   cafeId: string,
@@ -1317,23 +1355,9 @@ export async function createCounterOrder(
         }
       }
 
-      let deviceId: string;
-      let deviceCode: string;
-      if (input.deviceId) {
-        const dev = await tx.device.findFirst({
-          where: { id: input.deviceId, cafeId: cafe.id, status: 'ACTIVE' },
-          select: { id: true, deviceCode: true },
-        });
-        if (!dev) {
-          throw new AppError(404, 'NOT_FOUND', 'Active device not found in this cafe.');
-        }
-        deviceId = dev.id;
-        deviceCode = dev.deviceCode;
-      } else {
-        const vDev = await ensureVirtualOnlineDevice(tx, cafe.id);
-        deviceId = vDev.id;
-        deviceCode = vDev.deviceCode;
-      }
+      const device = await resolvePhysicalStaffDevice(tx, cafe.id, input.deviceId);
+      const deviceId = device.id;
+      const deviceCode = device.deviceCode;
 
       const latestMenu = await tx.menuVersion.findFirst({
         where: { cafeId: cafe.id, isPublished: true },
@@ -1931,23 +1955,9 @@ export async function createStaffTableOrder(
         });
       }
 
-      let deviceId: string;
-      let deviceCode: string;
-      if (input.deviceId) {
-        const dev = await tx.device.findFirst({
-          where: { id: input.deviceId, cafeId: cafe.id, status: 'ACTIVE' },
-          select: { id: true, deviceCode: true },
-        });
-        if (!dev) {
-          throw new AppError(404, 'NOT_FOUND', 'Active device not found in this cafe.');
-        }
-        deviceId = dev.id;
-        deviceCode = dev.deviceCode;
-      } else {
-        const vDev = await ensureVirtualOnlineDevice(tx, cafe.id);
-        deviceId = vDev.id;
-        deviceCode = vDev.deviceCode;
-      }
+      const device = await resolvePhysicalStaffDevice(tx, cafe.id, input.deviceId);
+      const deviceId = device.id;
+      const deviceCode = device.deviceCode;
 
       const latestMenu = await tx.menuVersion.findFirst({
         where: { cafeId: cafe.id, isPublished: true },
@@ -1976,7 +1986,7 @@ export async function createStaffTableOrder(
           cafeId: cafe.id,
           businessDate,
           orderNumber,
-          channel: 'TABLE_QR',
+          channel: 'DINE_IN',
           orderStatus: 'PREPARING',
           paymentStatus: 'UNPAID',
           tableId: table.id,

@@ -47,20 +47,20 @@
     <div class="kitchen-toolbar card">
       <div>
         <h1>Kitchen Queue</h1>
-        <p id="hbInfo" class="muted">Heartbeat stopped.</p>
+        <p id="hbInfo" class="muted">Checking connection…</p>
       </div>
       <div class="row">
-        <button id="heartbeatToggleBtn" type="button" class="primary">Start Heartbeat (Online)</button>
+        <span id="onlineBadge" class="badge unpaid">Offline</span>
       </div>
     </div>
 
     <div id="queueSection" class="kitchen-board hidden">
       <section class="kitchen-col">
-        <div class="kitchen-col-head"><h2>Pending ACK (60s)</h2><span id="cntAck" class="badge">0</span></div>
+        <div class="kitchen-col-head"><h2>New order</h2><span id="cntAck" class="badge">0</span></div>
         <div id="colAck" class="stack-sm"></div>
       </section>
       <section class="kitchen-col">
-        <div class="kitchen-col-head"><h2>Pending Acceptance</h2><span id="cntAcc" class="badge">0</span></div>
+        <div class="kitchen-col-head"><h2>Needs approval</h2><span id="cntAcc" class="badge">0</span></div>
         <div id="colAcc" class="stack-sm"></div>
       </section>
       <section class="kitchen-col">
@@ -68,7 +68,7 @@
         <div id="colNotYet" class="stack-sm"></div>
       </section>
       <section class="kitchen-col">
-        <div class="kitchen-col-head"><h2>Make now</h2><span id="cntPreparing" class="badge running">0</span></div>
+        <div class="kitchen-col-head"><h2>Preparing</h2><span id="cntPreparing" class="badge running">0</span></div>
         <div id="colPreparing" class="stack-sm"></div>
       </section>
       <section class="kitchen-col">

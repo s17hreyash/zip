@@ -1,18 +1,41 @@
-/* .ZIP Kitchen Queue Screen. Strictly textContent, CSP-safe, 401 session-expired handling. */
+/* .ZIP Kitchen Queue Screen.
+ * Auto-heartbeat while open with simple Online/Offline badge, physical devices only,
+ * plain wording, cancelled items clearly marked (no "0x"), 401 session-expired handling.
+ */
 (function () {
-  const { el, clear, formatPaise, api, onUnauthorized, showStatus } = window.ZipTest;
+  const {
+    el,
+    clear,
+    formatPaise,
+    api,
+    onUnauthorized,
+    showStatus,
+    channelLabel,
+    paymentStatusLabel,
+    formatStaffLabel,
+    formatLocalTime,
+    populatePhysicalDevices,
+    saveSelectedDevice,
+  } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
+  const DEVICE_STORAGE_KEY = 'zip_selected_device_id';
 
   let hbTimer = null;
   let sse = null;
   let lastEventId = '';
   let isAuthenticated = false;
 
+  function setOnlineBadge(isOnline, detail) {
+    const badge = $('onlineBadge');
+    badge.className = isOnline ? 'badge paid' : 'badge unpaid';
+    badge.textContent = isOnline ? 'Online' : 'Offline';
+    $('hbInfo').textContent = detail;
+  }
+
   function stopConnections() {
     if (hbTimer) {
       clearInterval(hbTimer);
       hbTimer = null;
-      $('heartbeatToggleBtn').textContent = 'Start Heartbeat (Online)';
     }
     if (sse) {
       sse.close();
@@ -34,9 +57,7 @@
   }
 
   onUnauthorized(() => {
-    if (isAuthenticated) {
-      showSessionExpiredLogin();
-    }
+    if (isAuthenticated) showSessionExpiredLogin();
   });
 
   function renderOrderCard(o) {
@@ -45,7 +66,7 @@
       actions.push(el('button', {
         type: 'button',
         class: 'primary big action-full',
-        text: 'ACK Order',
+        text: 'Confirm Order',
         onclick: () => act(`/api/v1/staff/orders/${o.orderId}/ack`, { deviceId: $('deviceSelect').value || undefined }),
       }));
     }
@@ -67,7 +88,7 @@
       actions.push(el('button', {
         type: 'button',
         class: 'primary big action-full',
-        text: 'READY',
+        text: 'Ready',
         onclick: () => act(`/api/v1/staff/orders/${o.orderId}/ready`),
       }));
     }
@@ -76,24 +97,28 @@
         actions.push(el('button', {
           type: 'button',
           class: 'secondary big',
-          text: 'Out for Delivery',
+          text: 'Out for delivery',
           onclick: () => act(`/api/v1/staff/orders/${o.orderId}/out-for-delivery`),
         }));
       }
       actions.push(el('button', {
         type: 'button',
         class: 'primary big',
-        text: 'Complete',
+        text: 'Completed',
         onclick: () => act(`/api/v1/staff/orders/${o.orderId}/complete`),
       }));
     }
 
+    const timeStr = formatLocalTime(o.createdAt);
     const lines = [
       el('div', { class: 'row-between' }, [
-        el('strong', { text: `#${o.orderNumber}` }),
         el('div', { class: 'row' }, [
-          el('span', { class: 'badge', text: o.channel }),
-          el('span', { class: `badge ${o.paymentStatus === 'PAID' ? 'paid' : 'unpaid'}`, text: o.paymentStatus }),
+          el('strong', { text: `#${o.orderNumber}` }),
+          timeStr ? el('span', { class: 'muted num', text: timeStr }) : null,
+        ]),
+        el('div', { class: 'row' }, [
+          el('span', { class: 'badge', text: channelLabel(o.channel) }),
+          el('span', { class: `badge ${o.paymentStatus === 'PAID' ? 'paid' : 'unpaid'}`, text: paymentStatusLabel(o.paymentStatus) }),
         ]),
       ]),
       el('div', {
@@ -114,7 +139,7 @@
       const origQty = it.originalQuantity ?? it.quantity;
       const removedQty = it.removedQuantity ?? 0;
       if (it.isCancelled || activeQty === 0) {
-        lines.push(el('div', { class: 'cancelled-item', text: `CANCELLED: ${origQty}x ${it.name}` }));
+        lines.push(el('div', { class: 'cancelled-item', text: `Cancelled: ${origQty}x ${it.name}` }));
       } else {
         const suffix = removedQty > 0 ? ` (${removedQty} cancelled)` : '';
         lines.push(el('div', {
@@ -174,10 +199,40 @@
 
   async function sendHeartbeat() {
     const devId = $('deviceSelect').value;
-    if (!devId) return;
-    const data = await api(`/api/v1/staff/devices/${encodeURIComponent(devId)}/heartbeat`, { method: 'POST', body: {} });
-    $('hbInfo').textContent = `Cafe is ${data.cafeOnlineStatus} (last beat ${new Date().toLocaleTimeString()})`;
+    if (!devId) {
+      setOnlineBadge(false, 'No physical device registered — add one in Setup.');
+      return;
+    }
+    try {
+      const data = await api(`/api/v1/staff/devices/${encodeURIComponent(devId)}/heartbeat`, { method: 'POST', body: {} });
+      const online = data.cafeOnlineStatus === 'ONLINE';
+      setOnlineBadge(online, `Last check ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`);
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      setOnlineBadge(false, 'Connection lost — retrying…');
+    }
   }
+
+  function startAutoHeartbeat() {
+    if (hbTimer) clearInterval(hbTimer);
+    sendHeartbeat();
+    hbTimer = setInterval(() => {
+      if (isAuthenticated && document.visibilityState !== 'hidden') {
+        sendHeartbeat();
+      }
+    }, 15_000);
+  }
+
+  $('deviceSelect').addEventListener('change', () => {
+    saveSelectedDevice(DEVICE_STORAGE_KEY, $('deviceSelect').value);
+    if (isAuthenticated) sendHeartbeat();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (isAuthenticated && document.visibilityState === 'visible') {
+      sendHeartbeat();
+    }
+  });
 
   async function onAuthenticated(me) {
     isAuthenticated = true;
@@ -187,15 +242,12 @@
     $('topbarControls').classList.remove('hidden');
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Sign in to view the live kitchen queue.';
-    $('staffWho').textContent = `${me.user.fullName} · ${me.role || 'STAFF'}`;
+    $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);
     const devs = await api('/api/v1/staff/devices');
-    const sel = $('deviceSelect');
-    clear(sel);
-    for (const d of devs.devices || []) {
-      if (d.status === 'ACTIVE') sel.appendChild(el('option', { value: d.id, text: `${d.label} (${d.deviceCode})` }));
-    }
+    populatePhysicalDevices($('deviceSelect'), devs.devices || [], DEVICE_STORAGE_KEY);
     await loadSnapshot();
     startSse();
+    startAutoHeartbeat();
   }
 
   $('loginForm').addEventListener('submit', async (e) => {
@@ -216,24 +268,6 @@
       showStatus($('status'), err.message, 'err');
     } finally {
       btn.disabled = false;
-    }
-  });
-
-  $('heartbeatToggleBtn').addEventListener('click', async () => {
-    if (hbTimer) {
-      clearInterval(hbTimer);
-      hbTimer = null;
-      $('heartbeatToggleBtn').textContent = 'Start Heartbeat (Online)';
-      $('hbInfo').textContent = 'Heartbeat stopped.';
-      return;
-    }
-    try {
-      await sendHeartbeat();
-      hbTimer = setInterval(() => sendHeartbeat().catch(() => {}), 15_000);
-      $('heartbeatToggleBtn').textContent = 'Stop Heartbeat';
-    } catch (e) {
-      if (e && e.status === 401 && isAuthenticated) return;
-      showStatus($('status'), e.message, 'err');
     }
   });
 

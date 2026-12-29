@@ -86,6 +86,7 @@ enum OrderChannel {
   COUNTER
   TAKEAWAY
   TABLE_QR
+  DINE_IN
   PRE_ARRIVAL
   DELIVERY
 

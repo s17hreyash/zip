@@ -3,7 +3,26 @@
  * Plain JS, strict CSP, textContent-only, native <dialog>, preserves drafts across SSE & 401.
  */
 (function () {
-  const { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog } = window.ZipTest;
+  const {
+    el,
+    clear,
+    formatPaise,
+    uuid,
+    api,
+    onUnauthorized,
+    showStatus,
+    openDialog,
+    channelLabel,
+    orderStatusLabel,
+    paymentStatusLabel,
+    formatStaffLabel,
+    formatLocalTime,
+    isSameLocalDay,
+    formatItemSummary,
+    populatePhysicalDevices,
+    saveSelectedDevice,
+  } = window.ZipTest;
+  const DEVICE_STORAGE_KEY = 'zip_selected_device_id';
   const $ = (id) => document.getElementById(id);
 
   let currentCafeSlug = '';
@@ -554,7 +573,10 @@
   // --- Takeaway Submit ---
   $('walkPhone').addEventListener('input', () => resetDraftKey('takeaway'));
   $('walkName').addEventListener('input', () => resetDraftKey('takeaway'));
-  $('deviceSelect').addEventListener('change', () => resetDraftKey());
+  $('deviceSelect').addEventListener('change', () => {
+    saveSelectedDevice(DEVICE_STORAGE_KEY, $('deviceSelect').value);
+    resetDraftKey();
+  });
 
   function clearTakeawayDraft() {
     draftCarts.set('takeaway', { key: uuid(), items: [] });
@@ -1129,7 +1151,7 @@
     const isVoid = o.orderStatus === 'CANCELLED' || o.orderStatus === 'REJECTED' || o.orderStatus === 'EXPIRED';
 
     if (o.orderStatus === 'PENDING_ACK') {
-      addBig('ACK Order', 'primary', async () => {
+      addBig('Confirm Order', 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/ack`, { method: 'POST', body: { deviceId: $('deviceSelect').value || undefined } });
         await refreshLiveViews();
       });
@@ -1139,7 +1161,7 @@
         await refreshLiveViews();
       });
     } else if (o.orderStatus === 'PREPARING') {
-      addBig('READY', 'primary', async () => {
+      addBig('Mark Ready', 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/ready`, { method: 'POST' });
         await refreshLiveViews();
       });
@@ -1311,19 +1333,25 @@
       ? `Total ${formatPaise(o.totalPaise)} · Paid ${formatPaise(o.paidPaise)} · Remaining ${formatPaise(remainingPaise)}`
       : formatPaise(o.totalPaise);
 
+    const timeStr = formatLocalTime(o.createdAt);
+    const itemsText = (o.items || []).map(formatItemSummary).join(', ');
+
     return el('div', { class: 'card stack-sm' }, [
       el('div', { class: 'row-between' }, [
-        el('strong', { text: `#${o.orderNumber}` }),
         el('div', { class: 'row' }, [
-          el('span', { class: 'badge', text: o.channel }),
-          el('span', { class: 'badge running', text: o.orderStatus }),
-          el('span', { class: `badge ${o.paymentStatus === 'PAID' ? 'paid' : 'unpaid'}`, text: o.paymentStatus }),
+          el('strong', { text: `#${o.orderNumber}` }),
+          timeStr ? el('span', { class: 'muted num', text: timeStr }) : null,
+        ]),
+        el('div', { class: 'row' }, [
+          el('span', { class: 'badge', text: channelLabel(o.channel) }),
+          el('span', { class: 'badge running', text: orderStatusLabel(o.orderStatus) }),
+          el('span', { class: `badge ${o.paymentStatus === 'PAID' ? 'paid' : 'unpaid'}`, text: paymentStatusLabel(o.paymentStatus) }),
           o.tableLabel ? el('span', { class: 'badge accent', text: `Table ${o.tableLabel}` }) : null,
         ]),
       ]),
       el('div', {
         class: 'muted num',
-        text: `${summaryText} — ${(o.items || []).map((i) => (i.activeQuantity ?? i.quantity) + 'x ' + i.name).join(', ')}`,
+        text: `${summaryText} — ${itemsText}`,
       }),
       !isDineIn && isUnpaid && !isVoid && remainingPaise > 0 && o.orderStatus !== 'PENDING_ACK' && o.orderStatus !== 'PENDING_ACCEPTANCE' && o.orderStatus !== 'PREPARING'
         ? buildCashChangeWidget(remainingPaise, draft)
@@ -1343,26 +1371,39 @@
   async function refreshOrders() {
     const data = await api('/api/v1/staff/orders');
     ordersCache = data.orders || [];
-    const activeCount = ordersCache.filter((o) => !['COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.orderStatus)).length;
-    $('navOrdersBtn').textContent = `Orders (${activeCount})`;
+    const TERMINAL = new Set(['COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED']);
+    const activeOrders = ordersCache.filter((o) => !TERMINAL.has(o.orderStatus));
+    const doneTodayOrders = ordersCache.filter((o) => TERMINAL.has(o.orderStatus) && isSameLocalDay(o.createdAt));
+
+    $('navOrdersBtn').textContent = `Orders (${activeOrders.length})`;
     const box = $('ordersBox');
     clear(box);
-    if (ordersCache.length === 0) {
-      box.appendChild(el('div', { class: 'card muted', text: 'No orders yet.' }));
-      return;
+
+    if (activeOrders.length === 0) {
+      box.appendChild(el('div', { class: 'card muted', text: 'No active orders right now.' }));
+    } else {
+      for (const o of activeOrders) box.appendChild(renderOrderCard(o));
     }
-    for (const o of ordersCache.slice(0, 30)) box.appendChild(renderOrderCard(o));
+
+    // Put completed / cancelled / rejected / expired orders under collapsed "Done today"
+    const existingDone = document.getElementById('doneTodayWrap');
+    const wasDoneOpen = existingDone ? existingDone.open : false;
+    if (existingDone) existingDone.remove();
+    if (doneTodayOrders.length > 0) {
+      const doneGrid = el('div', { class: 'orders-grid' });
+      for (const o of doneTodayOrders) doneGrid.appendChild(renderOrderCard(o));
+      const details = el('details', { id: 'doneTodayWrap', class: 'more-box' }, [
+        el('summary', { text: `Done today (${doneTodayOrders.length})` }),
+        doneGrid,
+      ]);
+      details.open = wasDoneOpen;
+      $('ordersScreen').appendChild(details);
+    }
   }
 
   async function refreshDevices() {
     const devs = await api('/api/v1/staff/devices');
-    const sel = $('deviceSelect');
-    const prev = sel.value;
-    clear(sel);
-    for (const d of devs.devices || []) {
-      if (d.status === 'ACTIVE') sel.appendChild(el('option', { value: d.id, text: `${d.label} (${d.deviceCode})` }));
-    }
-    if (prev) sel.value = prev;
+    populatePhysicalDevices($('deviceSelect'), devs.devices || [], DEVICE_STORAGE_KEY);
   }
 
   async function refreshLiveViews() {
@@ -1465,7 +1506,7 @@
     $('menuBtn').classList.remove('hidden');
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Sign in to open billing and table service.';
-    $('staffWho').textContent = `${me.user.fullName} · ${me.role || 'STAFF'}`;
+    $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);
     const cafeData = await api('/api/v1/staff/cafe');
     currentCafeSlug = cafeData.cafe.slug;
     await refreshAll();

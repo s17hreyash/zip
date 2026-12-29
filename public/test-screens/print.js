@@ -1,6 +1,6 @@
 /* Browser print view for 58mm/80mm receipts & KOT. Strictly textContent (no raw HTML). */
 (function () {
-  const { el, clear, formatPaise, api } = window.ZipTest;
+  const { el, clear, formatPaise, api, channelLabel, paymentStatusLabel } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
 
   const params = new URLSearchParams(window.location.search);
@@ -32,8 +32,11 @@
     }
 
     if (d.type === 'KOT') {
+      const chText = Array.isArray(d.channels) && d.channels.length > 0
+        ? d.channels.map(channelLabel).join(' / ')
+        : channelLabel(d.channel);
       root.appendChild(el('div', { class: 'print-center', text: 'KITCHEN ORDER TICKET' }));
-      root.appendChild(el('div', { class: 'print-center', text: `#${d.orderNumber} (${d.channel})` }));
+      root.appendChild(el('div', { class: 'print-center', text: `#${d.orderNumber} (${chText})` }));
       if (d.tableLabel) root.appendChild(el('div', { class: 'print-center', text: `Table: ${d.tableLabel}` }));
       root.appendChild(el('div', { class: 'print-center', text: new Date(d.printedAt).toLocaleString() }));
       root.appendChild(el('div', { class: 'print-line' }));
@@ -59,6 +62,10 @@
     root.appendChild(el('div', { class: 'print-notice', text: d.billNotice }));
 
     root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'Order:' }), el('span', { text: `#${d.orderNumber}` })]));
+    const recChText = Array.isArray(d.channels) && d.channels.length > 0
+      ? d.channels.map(channelLabel).join(' / ')
+      : channelLabel(d.channel);
+    if (recChText) root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'Type:' }), el('span', { text: recChText })]));
     if (d.tableLabel) root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'Table:' }), el('span', { text: d.tableLabel })]));
     if (d.invoiceNumber) root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'Bill No:' }), el('span', { text: d.invoiceNumber })]));
     root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'Date:' }), el('span', { text: new Date(d.issuedAt).toLocaleString() })]));
@@ -83,7 +90,7 @@
       root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'SGST' }), el('span', { text: formatPaise(d.sgstPaise) })]));
     }
     root.appendChild(el('div', { class: 'print-row' }, [el('strong', { text: 'TOTAL' }), el('strong', { text: formatPaise(d.totalPaise) })]));
-    root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'Status:' }), el('span', { text: d.paymentStatus })]));
+    root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: 'Status:' }), el('span', { text: paymentStatusLabel(d.paymentStatus) })]));
 
     if (d.payments && d.payments.length > 0) {
       root.appendChild(el('div', { class: 'print-line' }));
