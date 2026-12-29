@@ -1,5 +1,10 @@
-/* Shared helpers for M7 plain test screens. Always uses textContent (no raw HTML injection). */
+/* Shared helpers for .ZIP POS screens.
+ * Strictly textContent (no raw HTML injection), CSP-safe (no inline styles/scripts).
+ * Includes native <dialog> helper (replaces window.prompt) and global 401 session-expired handler.
+ */
 (function () {
+  let onUnauthorizedHandler = null;
+
   function el(tag, attrs, children) {
     const node = document.createElement(tag);
     if (attrs) {
@@ -41,8 +46,15 @@
     });
   }
 
+  function onUnauthorized(fn) {
+    onUnauthorizedHandler = typeof fn === 'function' ? fn : null;
+  }
+
   async function api(url, opts) {
     const options = Object.assign({ credentials: 'same-origin' }, opts || {});
+    const skipAuthHandler = Boolean(options.skipAuthHandler);
+    delete options.skipAuthHandler;
+
     options.headers = Object.assign({}, options.headers || {});
     if (options.body !== undefined && typeof options.body !== 'string') {
       options.headers['Content-Type'] = 'application/json';
@@ -55,15 +67,182 @@
       const err = new Error(msg);
       err.status = res.status;
       err.payload = json;
+      if (res.status === 401 && !skipAuthHandler && onUnauthorizedHandler) {
+        onUnauthorizedHandler(err);
+      }
       throw err;
     }
     return json.data;
   }
 
   function showStatus(node, msg, kind) {
+    if (!node) return;
     node.className = kind || 'ok';
     node.textContent = msg;
   }
 
-  window.ZipTest = { el, clear, formatPaise, uuid, api, showStatus };
+  /**
+   * Native in-page modal <dialog> replacing window.prompt.
+   * Options:
+   *  - title: string
+   *  - description?: string
+   *  - quantity?: { label?: string, min: number, max: number, initial: number }
+   *  - reasons?: string[]
+   *  - textLabel?: string
+   *  - textPlaceholder?: string
+   *  - textRequired?: boolean
+   *  - textMinLength?: number
+   *  - confirmText?: string
+   *  - confirmDanger?: boolean
+   *  - cancelText?: string
+   * Resolves to { quantity, text } or null when cancelled.
+   */
+  function openDialog(opts) {
+    return new Promise((resolve) => {
+      const options = opts || {};
+      const dialog = el('dialog', { class: 'pos-dialog' });
+      const errorEl = el('div', { class: 'dialog-error hidden' });
+      let qty = options.quantity ? Number(options.quantity.initial || options.quantity.min || 1) : 1;
+      const qtyMin = options.quantity ? Number(options.quantity.min || 1) : 1;
+      const qtyMax = options.quantity ? Number(options.quantity.max || 1) : 1;
+      const textInput = el('input', {
+        type: 'text',
+        placeholder: options.textPlaceholder || 'Enter reason...',
+      });
+      const chipButtons = [];
+
+      let settled = false;
+      function finish(result) {
+        if (settled) return;
+        settled = true;
+        if (dialog.open) dialog.close();
+        if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
+        resolve(result);
+      }
+
+      const bodyChildren = [];
+      if (options.description) {
+        bodyChildren.push(el('p', { class: 'muted', text: options.description }));
+      }
+
+      if (options.quantity) {
+        const valEl = el('span', { class: 'qty-val', text: String(qty) });
+        const minusBtn = el('button', {
+          type: 'button',
+          class: 'icon-btn',
+          'aria-label': 'Decrease quantity',
+          text: '−',
+          onclick: () => {
+            if (qty > qtyMin) {
+              qty -= 1;
+              valEl.textContent = String(qty);
+            }
+          },
+        });
+        const plusBtn = el('button', {
+          type: 'button',
+          class: 'icon-btn',
+          'aria-label': 'Increase quantity',
+          text: '+',
+          onclick: () => {
+            if (qty < qtyMax) {
+              qty += 1;
+              valEl.textContent = String(qty);
+            }
+          },
+        });
+        bodyChildren.push(el('div', { class: 'dialog-label' }, [
+          el('span', { text: options.quantity.label || 'Quantity' }),
+          el('div', { class: 'dialog-qty-row' }, [
+            minusBtn,
+            valEl,
+            plusBtn,
+            el('span', { class: 'muted', text: `Max ${qtyMax}` }),
+          ]),
+        ]));
+      }
+
+      if (Array.isArray(options.reasons) && options.reasons.length > 0) {
+        const chipRow = el('div', { class: 'dialog-chips' });
+        for (const reason of options.reasons) {
+          const btn = el('button', {
+            type: 'button',
+            class: 'dialog-chip',
+            text: reason,
+            onclick: () => {
+              textInput.value = reason;
+              for (const b of chipButtons) b.className = 'dialog-chip';
+              btn.className = 'dialog-chip active';
+              errorEl.className = 'dialog-error hidden';
+            },
+          });
+          chipButtons.push(btn);
+          chipRow.appendChild(btn);
+        }
+        bodyChildren.push(el('div', { class: 'dialog-label' }, [
+          el('span', { text: 'Common reasons' }),
+          chipRow,
+        ]));
+      }
+
+      textInput.addEventListener('input', () => {
+        for (const b of chipButtons) {
+          b.className = b.textContent === textInput.value ? 'dialog-chip active' : 'dialog-chip';
+        }
+        errorEl.className = 'dialog-error hidden';
+      });
+
+      bodyChildren.push(el('label', { class: 'dialog-label' }, [
+        el('span', { text: options.textLabel || 'Reason' }),
+        textInput,
+      ]));
+      bodyChildren.push(errorEl);
+
+      const confirmBtn = el('button', {
+        type: 'submit',
+        class: options.confirmDanger ? 'danger big' : 'primary big',
+        text: options.confirmText || 'Confirm',
+      });
+      const cancelBtn = el('button', {
+        type: 'button',
+        text: options.cancelText || 'Cancel',
+        onclick: () => finish(null),
+      });
+
+      const form = el('form', {}, [
+        el('div', { class: 'dialog-head' }, [
+          el('h2', { text: options.title || 'Confirm action' }),
+        ]),
+        el('div', { class: 'dialog-body' }, bodyChildren),
+        el('div', { class: 'dialog-foot' }, [cancelBtn, confirmBtn]),
+      ]);
+
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const trimmed = textInput.value.trim();
+        const minLen = options.textMinLength !== undefined ? options.textMinLength : (options.textRequired ? 1 : 0);
+        if (options.textRequired && trimmed.length < minLen) {
+          errorEl.textContent = minLen > 1
+            ? `Please enter a reason (at least ${minLen} characters).`
+            : 'Please enter a reason.';
+          errorEl.className = 'dialog-error';
+          textInput.focus();
+          return;
+        }
+        finish({ quantity: qty, text: trimmed });
+      });
+
+      dialog.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        finish(null);
+      });
+
+      dialog.appendChild(form);
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      textInput.focus();
+    });
+  }
+
+  window.ZipTest = { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog };
 })();

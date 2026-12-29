@@ -3,28 +3,48 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>.ZIP — Test Screens (M7.5)</title>
+  <title>.ZIP — POS Screens</title>
   <link rel="stylesheet" href="/test/styles.css">
 </head>
-<body>
-  <nav>
-    <a href="/test">Home</a>
-    <a href="/test/counter">Counter</a>
-    <a href="/test/kitchen">Kitchen</a>
-    <a href="/test/setup">Setup</a>
-    <a href="/test/customer">Customer</a>
-  </nav>
-  <h1>.ZIP — Local Test Screens (M7.5)</h1>
-  <p class="muted">Fast, plain screens for local testing. Development/test only — disabled in production.</p>
+<body class="page-standard">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
+      <nav class="topbar-nav" aria-label="Main navigation">
+        <a class="nav-link" href="/test/counter">Billing</a>
+        <a class="nav-link" href="/test/kitchen">Kitchen</a>
+        <a class="nav-link" href="/test/setup">Setup</a>
+        <a class="nav-link" href="/test/customer">Customer</a>
+      </nav>
+    </div>
+  </header>
 
-  <section>
-    <h2>Open a Screen</h2>
-    <ul>
-      <li><a href="/test/counter"><strong>Counter Billing</strong></a> — table grid (free / running / unpaid), multi-item cart with modifiers, one-tap Cash / UPI settle, 58mm/80mm print &amp; KOT, one big next-action button per order, Day-End</li>
-      <li><a href="/test/kitchen"><strong>Kitchen Queue</strong></a> — device heartbeat (keeps cafe ONLINE), live SSE updates, Pending ACK, Pending Acceptance, Not yet, Make now, one-tap Ready</li>
-      <li><a href="/test/setup"><strong>Quick Setup</strong></a> — Owner/Manager page for Device, Table QR links, UPI settings, Categories, Menu Items, and Publish Menu</li>
-      <li><a href="/test/customer"><strong>Customer Screen</strong></a> — browse menu, dev OTP login, takeaway / table QR / pre-arrival / delivery, tracking, "I've arrived", UPI link, cancel</li>
-    </ul>
-  </section>
+  <main class="page-container">
+    <div class="page-header">
+      <div>
+        <h1>.ZIP — Local POS Screens</h1>
+        <p class="muted">Development and test workspace — disabled in production.</p>
+      </div>
+    </div>
+
+    <div class="launcher-grid">
+      <a class="launcher-card" href="/test/counter">
+        <span class="launcher-card-title">Billing &amp; Table Service</span>
+        <span class="muted">Full-height POS: floor plan by area, categories, short-code search, pinned bill panel, incremental KOT, cash change, Orders queue, and Day-End.</span>
+      </a>
+      <a class="launcher-card" href="/test/kitchen">
+        <span class="launcher-card-title">Kitchen Queue</span>
+        <span class="muted">Live SSE order columns (Pending ACK, Pending Acceptance, Not yet, Make now, Ready), device heartbeat, and cancelled item alerts.</span>
+      </a>
+      <a class="launcher-card" href="/test/setup">
+        <span class="launcher-card-title">Cafe Quick Setup</span>
+        <span class="muted">Owner / Manager screen for devices, table QR links and areas, UPI settings, categories, menu items with short codes, and publish menu.</span>
+      </a>
+      <a class="launcher-card" href="/test/customer">
+        <span class="launcher-card-title">Customer Ordering</span>
+        <span class="muted">Browse without login, dev OTP verification, takeaway / table QR / pre-arrival / delivery checkout, live tracking, and "I've arrived".</span>
+      </a>
+    </div>
+  </main>
 </body>
 </html>

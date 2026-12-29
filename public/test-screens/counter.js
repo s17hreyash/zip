@@ -1,6 +1,9 @@
-/* .ZIP Billing & Table Service Workspace (M7.6). Strict CSP & textContent-only rendering. */
+/* .ZIP Billing & Table Service Workspace.
+ * Plain JS, strict CSP, textContent-only DOM builders, native <dialog> instead of window.prompt.
+ * Preserves unsent draft carts across live SSE updates and 401 session expiry.
+ */
 (function () {
-  const { el, clear, formatPaise, uuid, api, showStatus } = window.ZipTest;
+  const { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
 
   let currentCafeSlug = '';
@@ -9,11 +12,12 @@
   let tablesCache = [];
   let ordersCache = [];
 
-  let activeTab = 'floor'; // 'floor' | 'order'
+  let activeTab = 'floor'; // 'floor' | 'order' | 'orders' | 'dayend'
   let activeCategory = 'ALL'; // 'ALL' | 'FAV' | categoryId
   let selectedTarget = { kind: 'walkin' }; // { kind: 'walkin' } | { kind: 'table', tableId }
+  let isAuthenticated = false;
 
-  // Per-target draft carts so switching tables never loses unsent items
+  // Per-target draft carts survive live refreshes AND 401 session expiry!
   const draftCarts = new Map(); // key ('walkin' | tableId) -> { key, items: [...] }
   const openOrderMoreIds = new Set();
   const openSessionMoreIds = new Set();
@@ -56,7 +60,7 @@
 
   function getSessionDraft(id) {
     if (!sessionDrafts.has(id)) {
-      sessionDrafts.set(id, { splitAmt: '', splitMethod: 'CASH', splitUpiConfirmed: false, upiArrived: false, cashReceived: '', moveTargetId: '', moveReason: '' });
+      sessionDrafts.set(id, { splitAmt: '', splitMethod: 'CASH', splitUpiConfirmed: false, upiArrived: false, cashReceived: '', moveTargetId: '' });
     }
     return sessionDrafts.get(id);
   }
@@ -71,6 +75,36 @@
     return $('paperWidthSelect').value === '58' ? 58 : 80;
   }
 
+  function stopLiveStream() {
+    if (sse) {
+      sse.close();
+      sse = null;
+    }
+    if (refreshTimer) {
+      clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  function showSessionExpiredLogin() {
+    stopLiveStream();
+    isAuthenticated = false;
+    $('appSection').classList.add('hidden');
+    $('viewTabs').classList.add('hidden');
+    $('topbarControls').classList.add('hidden');
+    $('loginSection').classList.remove('hidden');
+    $('loginNotice').className = 'warn';
+    $('loginNotice').textContent = 'Your login ended. Please sign in again.';
+    $('loginPass').value = '';
+    $('loginEmail').focus();
+  }
+
+  onUnauthorized(() => {
+    if (isAuthenticated) {
+      showSessionExpiredLogin();
+    }
+  });
+
   function openPrint(target, id, type) {
     const w = selectedWidth();
     const url = `/test/print?target=${encodeURIComponent(target)}&id=${encodeURIComponent(id)}&type=${encodeURIComponent(type)}&width=${w}&autoPrint=1`;
@@ -83,9 +117,9 @@
     bar.className = 'ok row';
     bar.appendChild(el('strong', { text: label }));
     for (const b of buttons) {
-      bar.appendChild(el('button', { class: b.primary ? 'primary' : '', text: b.text, onclick: b.onclick }));
+      bar.appendChild(el('button', { type: 'button', class: b.primary ? 'primary' : '', text: b.text, onclick: b.onclick }));
     }
-    bar.appendChild(el('button', { text: 'Dismiss', onclick: () => { bar.className = 'hidden'; } }));
+    bar.appendChild(el('button', { type: 'button', text: 'Dismiss', onclick: () => { bar.className = 'hidden'; } }));
   }
 
   function parseRupeesToPaise(val) {
@@ -95,6 +129,14 @@
   }
 
   function handleActionError(e) {
+    if (e && e.status === 401 && isAuthenticated) {
+      showSessionExpiredLogin();
+      return;
+    }
+    if (e && e.status === 401 && !isAuthenticated) {
+      showStatus($('status'), e.message, 'err');
+      return;
+    }
     showStatus($('status'), e.message, 'err');
     if (e && e.payload && e.payload.error && e.payload.error.code === 'BILL_CHANGED') {
       refreshLiveViews().catch(() => {});
@@ -117,26 +159,41 @@
 
   function setTab(tab) {
     activeTab = tab;
-    $('tabFloorBtn').className = tab === 'floor' ? 'active' : '';
-    $('tabOrderBtn').className = tab === 'order' ? 'active' : '';
-    $('floorPane').className = tab === 'floor' ? 'card' : 'card hidden';
-    $('orderPane').className = tab === 'order' ? 'card' : 'card hidden';
+    const map = {
+      floor: { btn: $('tabFloorBtn'), pane: $('floorPane') },
+      order: { btn: $('tabOrderBtn'), pane: $('orderPane') },
+      orders: { btn: $('tabOrdersBtn'), pane: $('ordersPane') },
+      dayend: { btn: $('tabDayEndBtn'), pane: $('dayEndPane') },
+    };
+    for (const [key, entry] of Object.entries(map)) {
+      const isActive = key === tab;
+      entry.btn.className = isActive ? 'view-tab active' : 'view-tab';
+      entry.btn.setAttribute('aria-selected', String(isActive));
+      if (key === 'floor') {
+        entry.pane.className = isActive ? 'pos-main' : 'pos-main hidden';
+      } else if (key === 'order') {
+        entry.pane.className = isActive ? 'order-shell' : 'order-shell hidden';
+      } else {
+        entry.pane.className = isActive ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
+      }
+    }
     if (tab === 'order') {
       $('quickSearchInput').focus();
     }
   }
 
-  // --- Menu, Favourites, Categories & Keyboard Quick-Code Entry ---
+  // --- Menu, Categories, Favourites & Keyboard Quick-Code Entry ---
   function isItemAvailable(it) {
     return liveAvail[it.id] !== undefined ? liveAvail[it.id] : it.isAvailable;
   }
 
   function renderFilterPills() {
-    const row = $('filterPills');
-    clear(row);
-    const addPill = (id, label) => {
-      row.appendChild(el('button', {
-        class: activeCategory === id ? 'active' : '',
+    const col = $('filterPills');
+    clear(col);
+    const addBtn = (id, label) => {
+      col.appendChild(el('button', {
+        type: 'button',
+        class: activeCategory === id ? 'cat-btn active' : 'cat-btn',
         text: label,
         onclick: () => {
           activeCategory = id;
@@ -145,10 +202,10 @@
         },
       }));
     };
-    addPill('ALL', 'All');
-    addPill('FAV', 'Favourites');
+    addBtn('ALL', 'All items');
+    addBtn('FAV', 'Favourites');
     for (const c of menuSnapshot.categories || []) {
-      addPill(c.id, c.name);
+      addBtn(c.id, c.name);
     }
   }
 
@@ -190,8 +247,8 @@
   function openModifierPicker(item, qty = 1) {
     const picker = $('modifierPicker');
     clear(picker);
-    picker.className = 'card';
-    picker.appendChild(el('h3', { text: `Options for ${item.name}` }));
+    picker.className = 'modifier-box';
+    picker.appendChild(el('h3', { text: `Options for ${item.name} (qty ${qty})` }));
 
     const selectedByGroup = new Map();
     const groupMap = new Map((menuSnapshot.modifierGroups || []).map((g) => [g.id, g]));
@@ -212,25 +269,37 @@
           }
           selectedByGroup.set(gid, arr);
         });
-        row.appendChild(el('label', {}, [cb, ` ${opt.name}${opt.priceDeltaPaise > 0 ? ' (+' + formatPaise(opt.priceDeltaPaise) + ')' : ''}`]));
+        row.appendChild(el('label', { class: 'check-label' }, [
+          cb,
+          el('span', { text: `${opt.name}${opt.priceDeltaPaise > 0 ? ' (+' + formatPaise(opt.priceDeltaPaise) + ')' : ''}` }),
+        ]));
       }
       picker.appendChild(row);
     }
-    const noteInput = el('input', { placeholder: 'Item note (optional)' });
+    const noteInput = el('input', { type: 'text', placeholder: 'Item note (optional)' });
     picker.appendChild(el('div', { class: 'row' }, [
       noteInput,
       el('button', {
+        type: 'button',
         class: 'primary',
-        text: 'Add',
+        text: 'Add to bill',
         onclick: () => {
           const opts = [...selectedByGroup.values()].flat();
           addItemToDraft(item, opts, noteInput.value.trim(), qty);
-          picker.className = 'hidden';
+          picker.className = 'modifier-box hidden';
           $('quickSearchInput').focus();
         },
       }),
-      el('button', { text: 'Cancel', onclick: () => { picker.className = 'hidden'; } }),
+      el('button', {
+        type: 'button',
+        text: 'Cancel',
+        onclick: () => {
+          picker.className = 'modifier-box hidden';
+          $('quickSearchInput').focus();
+        },
+      }),
     ]));
+    picker.scrollIntoView({ block: 'nearest' });
   }
 
   function renderMenuGrid() {
@@ -243,15 +312,19 @@
     }
     for (const it of items) {
       const hasMods = Array.isArray(it.modifierGroupIds) && it.modifierGroupIds.length > 0;
-      const children = [];
-      if (it.shortCode) children.push(el('span', { class: 'code-tag', text: it.shortCode }));
-      if (it.isFavourite) children.push(el('span', { text: '★ ' }));
-      children.push(el('strong', { text: it.name }));
-      children.push(el('div', { class: 'muted', text: `${formatPaise(it.basePricePaise)}${hasMods ? ' · options' : ''}` }));
+      const topChildren = [
+        it.shortCode ? el('span', { class: 'code-tag', text: it.shortCode }) : el('span', {}),
+        it.isFavourite ? el('span', { class: 'fav-star', text: '★', 'aria-label': 'Favourite' }) : el('span', {}),
+      ];
       box.appendChild(el('button', {
+        type: 'button',
         class: 'menu-btn',
         onclick: () => (hasMods ? openModifierPicker(it, 1) : addItemToDraft(it, [], '', 1)),
-      }, children));
+      }, [
+        el('div', { class: 'menu-btn-top' }, topChildren),
+        el('div', { class: 'menu-btn-name', text: it.name }),
+        el('div', { class: 'menu-btn-price', text: `${formatPaise(it.basePricePaise)}${hasMods ? ' · Options' : ''}` }),
+      ]));
     }
   }
 
@@ -281,7 +354,7 @@
       openModifierPicker(match, qty);
     } else {
       addItemToDraft(match, [], '', qty);
-      showStatus($('status'), `Added ${qty}x ${match.name}`, 'ok');
+      showStatus($('status'), `Added ${qty}x ${match.name}.`, 'ok');
     }
   }
 
@@ -310,43 +383,44 @@
       step: '1',
       min: '0',
       placeholder: 'Cash received (Rs)',
+      'aria-label': 'Cash received in rupees',
       value: draftObj.cashReceived,
     });
-    const out = el('span', { class: 'muted', text: '' });
+    const out = el('span', { class: 'muted hidden', text: '' });
     const update = () => {
       draftObj.cashReceived = input.value;
       const raw = input.value.trim();
       if (!raw) {
-        out.className = 'muted';
+        out.className = 'hidden';
         out.textContent = '';
         return;
       }
       const recvPaise = Math.round(Number(raw) * 100);
       if (!Number.isFinite(recvPaise) || recvPaise < 0) {
-        out.className = 'muted';
+        out.className = 'hidden';
         out.textContent = '';
         return;
       }
       const diff = recvPaise - duePaise;
       if (diff >= 0) {
         out.className = 'change-box';
-        out.textContent = `Change: ${formatPaise(diff)}`;
+        out.textContent = `Change ${formatPaise(diff)}`;
       } else {
         out.className = 'change-box short';
-        out.textContent = `Short: ${formatPaise(-diff)}`;
+        out.textContent = `Short ${formatPaise(-diff)}`;
       }
     };
     input.addEventListener('input', update);
     update();
-    return el('div', { class: 'row' }, [input, out]);
+    return el('div', { class: 'cash-calc-row' }, [input, out]);
   }
 
-  // --- Floor Plan (grouped by area, showing seated duration & amount) ---
+  // --- Floor Plan (grouped by area, large status tiles w/ text label, seated min, amount) ---
   function renderFloorPane() {
     const box = $('tableAreasBox');
     clear(box);
     if (tablesCache.length === 0) {
-      box.appendChild(el('div', { class: 'muted', text: 'No tables configured yet. Add tables in Setup.' }));
+      box.appendChild(el('div', { class: 'card muted', text: 'No tables configured yet. Add tables on the Setup page.' }));
       return;
     }
 
@@ -358,38 +432,46 @@
     }
 
     for (const [area, list] of byArea.entries()) {
-      box.appendChild(el('div', { class: 'area-heading', text: area }));
+      const block = el('div', { class: 'area-block' }, [
+        el('div', { class: 'area-heading', text: area }),
+      ]);
       const grid = el('div', { class: 'table-grid' });
       for (const t of list) {
         const isSelected = selectedTarget.kind === 'table' && selectedTarget.tableId === t.id;
         const cls = `table-tile ${t.state.toLowerCase()}${isSelected ? ' selected' : ''}`;
-        const children = [
-          el('div', {}, [el('strong', { text: `Table ${t.tableLabel}` })]),
-          el('span', { class: `badge ${t.state.toLowerCase()}`, text: STATE_LABELS[t.state] || t.state }),
-        ];
-        if (t.seatedMinutes !== null && t.state !== 'FREE') {
-          children.push(el('div', { class: 'muted', text: `${t.seatedMinutes} min` }));
-        }
-        if (t.currentAmountPaise > 0) {
-          children.push(el('div', {}, [el('strong', { text: formatPaise(t.currentAmountPaise) })]));
-        }
-        if (t.unprintedKotItemCount > 0) {
-          children.push(el('div', { class: 'muted', text: `${t.unprintedKotItemCount} new KOT` }));
-        }
+        const statusText = STATE_LABELS[t.state] || t.state;
+        const seatedText = t.seatedMinutes !== null && t.state !== 'FREE' ? `${t.seatedMinutes} min` : '—';
+        const amtText = t.currentAmountPaise > 0 ? formatPaise(t.currentAmountPaise) : '';
+
         grid.appendChild(el('button', {
+          type: 'button',
           class: cls,
+          'aria-pressed': String(isSelected),
           onclick: () => {
             selectedTarget = { kind: 'table', tableId: t.id };
             renderFloorPane();
             renderBillPane();
           },
-        }, children));
+        }, [
+          el('div', { class: 'table-tile-head' }, [
+            el('span', { class: 'table-tile-title', text: t.tableLabel }),
+            el('span', { class: `badge ${t.state.toLowerCase()}`, text: statusText }),
+          ]),
+          el('div', { class: 'table-tile-meta' }, [
+            el('span', { class: 'muted num', text: seatedText }),
+            el('span', { class: 'table-tile-amt', text: amtText }),
+          ]),
+          t.unprintedKotItemCount > 0
+            ? el('span', { class: 'badge accent', text: `${t.unprintedKotItemCount} new KOT` })
+            : el('span', { class: 'muted', text: t.state === 'FREE' ? 'Tap to open' : 'View bill' }),
+        ]));
       }
-      box.appendChild(grid);
+      block.appendChild(grid);
+      box.appendChild(block);
     }
   }
 
-  // --- Right Pane: Running Bill & Strictly State-Driven Actions ---
+  // --- Right Pane: Fixed Bill Panel (pinned totals & actions at bottom) ---
   $('walkPhone').addEventListener('input', () => resetDraftKey('walkin'));
   $('walkName').addEventListener('input', () => resetDraftKey('walkin'));
   $('deviceSelect').addEventListener('change', () => resetDraftKey());
@@ -466,9 +548,9 @@
     });
     draftCarts.set(table.id, { key: uuid(), items: [] });
     const sessionId = order.tableSessionId;
-    showPostActionPrint(`Round sent for Table ${table.tableLabel} (#${order.orderNumber}).`, [
+    showPostActionPrint(`Round sent for ${table.tableLabel} (#${order.orderNumber}).`, [
       { text: `Print New KOT (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', sessionId, 'KOT') },
-      { text: `Reprint last KOT`, onclick: () => openPrint('session', sessionId, 'REPRINT_KOT') },
+      { text: 'Reprint last KOT', onclick: () => openPrint('session', sessionId, 'REPRINT_KOT') },
     ]);
     await refreshLiveViews();
   }
@@ -478,22 +560,51 @@
     const box = $('cartBox');
     clear(box);
     if (draft.items.length === 0) {
+      box.className = 'muted';
       box.textContent = 'No unsent items.';
-      $('cartTotal').textContent = '';
       return 0;
     }
+    box.className = '';
     let total = 0;
     for (let i = 0; i < draft.items.length; i++) {
       const c = draft.items[i];
       total += c.unitPaise * c.quantity;
-      box.appendChild(el('div', { class: 'row' }, [
-        el('span', { text: `${c.name}${c.modifierLabels.length ? ' (' + c.modifierLabels.join(', ') + ')' : ''} — ${formatPaise(c.unitPaise * c.quantity)}` }),
-        el('button', { text: '-', onclick: () => { if (c.quantity > 1) c.quantity -= 1; else draft.items.splice(i, 1); draft.key = uuid(); renderBillPane(); } }),
-        el('strong', { text: String(c.quantity) }),
-        el('button', { text: '+', onclick: () => { c.quantity += 1; draft.key = uuid(); renderBillPane(); } }),
+      const subParts = [];
+      if (c.modifierLabels.length) subParts.push(c.modifierLabels.join(', '));
+      if (c.itemNote) subParts.push(`Note: ${c.itemNote}`);
+      subParts.push(formatPaise(c.unitPaise * c.quantity));
+
+      box.appendChild(el('div', { class: 'bill-row' }, [
+        el('div', {}, [
+          el('div', { class: 'bill-row-name', text: c.name }),
+          el('div', { class: 'bill-row-sub num', text: subParts.join(' · ') }),
+        ]),
+        el('div', { class: 'qty-stepper' }, [
+          el('button', {
+            type: 'button',
+            'aria-label': `Decrease ${c.name}`,
+            text: '−',
+            onclick: () => {
+              if (c.quantity > 1) c.quantity -= 1;
+              else draft.items.splice(i, 1);
+              draft.key = uuid();
+              renderBillPane();
+            },
+          }),
+          el('span', { class: 'qty-val', text: String(c.quantity) }),
+          el('button', {
+            type: 'button',
+            'aria-label': `Increase ${c.name}`,
+            text: '+',
+            onclick: () => {
+              c.quantity += 1;
+              draft.key = uuid();
+              renderBillPane();
+            },
+          }),
+        ]),
       ]));
     }
-    $('cartTotal').textContent = `Draft subtotal: ${formatPaise(total)} (final tax calculated by server)`;
     return total;
   }
 
@@ -503,43 +614,52 @@
     if (!session || session.orderCount === 0) return;
 
     const canAdjust = !session.invoice;
-    box.appendChild(el('h3', { text: 'On This Bill' }));
+    box.appendChild(el('div', { class: 'bill-section-label', text: 'On this bill' }));
     for (const o of session.orders || []) {
       for (const it of o.items || []) {
+        const activeQty = it.activeQuantity ?? it.quantity;
         const metaParts = [];
-        if (it.removedQuantity > 0) metaParts.push(`${it.removedQuantity} removed`);
-        if (it.kotPrintedAt === null && it.activeQuantity > 0) metaParts.push('new KOT');
-        const rowChildren = [
+        if (it.removedQuantity > 0) metaParts.push(`${it.removedQuantity} cancelled`);
+        if (it.kotPrintedAt === null && activeQty > 0) metaParts.push('new KOT');
+
+        const isCancelled = activeQty === 0 || it.isCancelled;
+        box.appendChild(el('div', { class: 'bill-row' }, [
           el('div', {}, [
-            el('strong', { text: `${it.activeQuantity}x ${it.name}` }),
-            metaParts.length > 0 ? el('span', { class: 'muted', text: ` (${metaParts.join(', ')})` }) : null,
+            el('div', {
+              class: isCancelled ? 'cancelled-item' : 'bill-row-name',
+              text: isCancelled ? `CANCELLED: ${it.originalQuantity ?? it.quantity}x ${it.name}` : `${activeQty}x ${it.name}`,
+            }),
+            metaParts.length > 0 ? el('div', { class: 'bill-row-sub', text: metaParts.join(' · ') }) : null,
           ]),
-          el('div', { class: 'row' }, [
-            el('span', { text: formatPaise(it.lineTotalPaise) }),
-            canAdjust && it.activeQuantity > 0
+          el('div', { class: 'bill-row-controls' }, [
+            el('span', { class: 'num', text: formatPaise(it.lineTotalPaise) }),
+            canAdjust && activeQty > 0
               ? el('button', {
-                  class: 'danger',
+                  type: 'button',
+                  class: 'danger icon-btn',
                   title: 'Remove or reduce item',
+                  'aria-label': `Remove or reduce ${it.name}`,
                   text: '−',
                   onclick: async () => {
-                    const qtyStr = window.prompt(`Remove how many "${it.name}"? (1-${it.activeQuantity})`, '1');
-                    if (!qtyStr) return;
-                    const reduceByQuantity = Number(qtyStr);
-                    if (!Number.isInteger(reduceByQuantity) || reduceByQuantity < 1 || reduceByQuantity > it.activeQuantity) {
-                      showStatus($('status'), `Enter a whole number from 1 to ${it.activeQuantity}.`, 'err');
-                      return;
-                    }
-                    const reason = (window.prompt('Reason (required, audited & sent to kitchen):') || '').trim();
-                    if (reason.length < 2) {
-                      showStatus($('status'), 'A reason is required to remove/reduce a sent item.', 'err');
-                      return;
-                    }
+                    const res = await openDialog({
+                      title: `Remove or reduce: ${it.name}`,
+                      description: 'This adjustment is audit logged and sent to the kitchen.',
+                      quantity: { label: 'Quantity to remove', min: 1, max: activeQty, initial: 1 },
+                      reasons: ['Guest changed mind', 'Wrong item', 'Out of stock', 'Duplicate entry', 'Quality issue'],
+                      textLabel: 'Reason (required)',
+                      textPlaceholder: 'Why is this item being removed?',
+                      textRequired: true,
+                      textMinLength: 2,
+                      confirmText: 'Remove item',
+                      confirmDanger: true,
+                    });
+                    if (!res) return;
                     try {
                       await api(`/api/v1/staff/orders/${encodeURIComponent(it.orderId)}/items/${encodeURIComponent(it.id)}/adjust`, {
                         method: 'POST',
-                        body: { reduceByQuantity, reason },
+                        body: { reduceByQuantity: res.quantity, reason: res.text },
                       });
-                      showStatus($('status'), `Adjusted ${it.name} (-${reduceByQuantity}). Kitchen notified.`, 'ok');
+                      showStatus($('status'), `Adjusted ${it.name} (−${res.quantity}). Kitchen notified.`, 'ok');
                       await refreshLiveViews();
                     } catch (e) {
                       handleActionError(e);
@@ -548,134 +668,171 @@
                 })
               : null,
           ]),
-        ];
-        box.appendChild(el('div', { class: 'sent-item-row' }, rowChildren));
+        ]));
       }
     }
-    box.appendChild(el('div', {
-      class: 'muted',
-      text: `Total: ${formatPaise(session.totalPaise)} | Paid: ${formatPaise(session.paidPaise)} | Remaining: ${formatPaise(session.remainingPaise)}`,
-    }));
   }
 
   function renderSessionMore(table, session, sDraft) {
     const freeTables = tablesCache.filter((t) => t.id !== table.id && t.state === 'FREE');
-    const moveSel = el('select', {}, [
-      el('option', { value: '', text: freeTables.length ? 'Move to free table...' : 'No free tables' }),
+    const moveSel = el('select', { 'aria-label': 'Move bill to table' }, [
+      el('option', { value: '', text: freeTables.length ? 'Move to free table…' : 'No free tables' }),
       ...freeTables.map((ft) => el('option', { value: ft.id, text: `${ft.tableLabel} (${ft.area})` })),
     ]);
     moveSel.value = sDraft.moveTargetId;
     moveSel.addEventListener('change', () => { sDraft.moveTargetId = moveSel.value; });
 
-    const splitAmt = el('input', { type: 'number', step: '0.01', placeholder: 'Split Rs', value: sDraft.splitAmt });
+    const splitAmt = el('input', { type: 'number', step: '0.01', placeholder: 'Split Rs', 'aria-label': 'Split amount in rupees', value: sDraft.splitAmt });
     splitAmt.addEventListener('input', () => { sDraft.splitAmt = splitAmt.value; });
-    const splitMethod = el('select', {}, [el('option', { value: 'CASH', text: 'CASH' }), el('option', { value: 'UPI', text: 'UPI' })]);
+    const splitMethod = el('select', { 'aria-label': 'Split payment method' }, [
+      el('option', { value: 'CASH', text: 'Cash' }),
+      el('option', { value: 'UPI', text: 'UPI' }),
+    ]);
     splitMethod.value = sDraft.splitMethod;
     const splitUpiCb = el('input', { type: 'checkbox' });
     splitUpiCb.checked = sDraft.splitUpiConfirmed;
     splitUpiCb.addEventListener('change', () => { sDraft.splitUpiConfirmed = splitUpiCb.checked; });
-    const splitUpiWrap = el('label', { class: splitMethod.value === 'UPI' ? '' : 'hidden' }, [splitUpiCb, ' Money arrived']);
+    const splitUpiWrap = el('label', { class: splitMethod.value === 'UPI' ? 'check-label' : 'check-label hidden' }, [
+      splitUpiCb,
+      el('span', { text: 'Money arrived' }),
+    ]);
     splitMethod.addEventListener('change', () => {
       sDraft.splitMethod = splitMethod.value;
-      splitUpiWrap.className = splitMethod.value === 'UPI' ? '' : 'hidden';
+      splitUpiWrap.className = splitMethod.value === 'UPI' ? 'check-label' : 'check-label hidden';
     });
 
     const more = el('details', { class: 'more-box' }, [
-      el('summary', { text: 'More options' }),
-      session.closedAt === null ? el('div', { class: 'row' }, [
-        moveSel,
-        el('button', {
-          text: 'Move table',
-          onclick: async () => {
-            if (!moveSel.value) {
-              showStatus($('status'), 'Choose a free target table.', 'warn');
-              return;
-            }
-            try {
-              const reason = window.prompt('Move reason (optional):') || undefined;
-              const moved = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/move`, {
-                method: 'POST',
-                body: { targetTableId: moveSel.value, ...(reason ? { reason } : {}) },
-              });
-              selectedTarget = { kind: 'table', tableId: moved.tableId };
-              sDraft.moveTargetId = '';
-              showStatus($('status'), `Moved bill from ${moved.fromTableLabel} to ${moved.tableLabel}.`, 'ok');
-              await refreshLiveViews();
-            } catch (e) { handleActionError(e); }
-          },
-        }),
-      ]) : null,
-      session.remainingPaise > 0 ? el('div', { class: 'row' }, [
-        splitMethod,
-        splitAmt,
-        splitUpiWrap,
-        el('button', {
-          text: 'Split pay',
-          onclick: async () => {
-            try {
-              if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
-                throw new Error('Tick "Money arrived" to confirm UPI split payment.');
+      el('summary', { text: 'More' }),
+      el('div', { class: 'more-body' }, [
+        session.closedAt === null ? el('div', { class: 'row' }, [
+          moveSel,
+          el('button', {
+            type: 'button',
+            text: 'Move bill',
+            onclick: async () => {
+              if (!moveSel.value) {
+                showStatus($('status'), 'Choose a free target table first.', 'warn');
+                return;
               }
-              await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
-                method: 'POST',
-                headers: { 'Idempotency-Key': uuid() },
-                body: {
-                  method: splitMethod.value,
-                  upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
-                  amountPaise: parseRupeesToPaise(splitAmt.value),
-                  expectedTotalPaise: session.totalPaise,
-                  expectedRemainingPaise: session.remainingPaise,
-                  deviceId: $('deviceSelect').value || undefined,
-                },
+              const target = freeTables.find((ft) => ft.id === moveSel.value);
+              const res = await openDialog({
+                title: `Move ${table.tableLabel} to ${target ? target.tableLabel : 'table'}`,
+                description: 'Moves all orders on this open bill and notifies the kitchen.',
+                reasons: ['Larger table', 'Window / patio seat', 'Noise / AC preference', 'Merged group'],
+                textLabel: 'Reason (optional)',
+                textPlaceholder: 'Optional note',
+                textRequired: false,
+                confirmText: 'Move bill',
               });
-              sDraft.splitAmt = '';
-              sDraft.splitUpiConfirmed = false;
-              await refreshLiveViews();
-            } catch (e) { handleActionError(e); }
-          },
-        }),
-      ]) : null,
-      el('div', { class: 'row' }, [
-        session.remainingPaise > 0 ? el('button', {
-          text: 'Discount (10%)',
-          onclick: async () => {
-            try {
-              const reason = window.prompt('Discount reason:') || '';
-              await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/discount`, {
-                method: 'POST',
-                body: { discountType: 'PERCENT_BPS', discountValue: 1000, reason },
+              if (!res) return;
+              try {
+                const moved = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/move`, {
+                  method: 'POST',
+                  body: { targetTableId: moveSel.value, ...(res.text ? { reason: res.text } : {}) },
+                });
+                selectedTarget = { kind: 'table', tableId: moved.tableId };
+                sDraft.moveTargetId = '';
+                showStatus($('status'), `Moved bill from ${moved.fromTableLabel} to ${moved.tableLabel}.`, 'ok');
+                await refreshLiveViews();
+              } catch (e) { handleActionError(e); }
+            },
+          }),
+        ]) : null,
+        session.remainingPaise > 0 ? el('div', { class: 'row' }, [
+          splitMethod,
+          splitAmt,
+          splitUpiWrap,
+          el('button', {
+            type: 'button',
+            text: 'Split pay',
+            onclick: async () => {
+              try {
+                if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
+                  throw new Error('Tick "Money arrived" to confirm UPI split payment.');
+                }
+                await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
+                  method: 'POST',
+                  headers: { 'Idempotency-Key': uuid() },
+                  body: {
+                    method: splitMethod.value,
+                    upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
+                    amountPaise: parseRupeesToPaise(splitAmt.value),
+                    expectedTotalPaise: session.totalPaise,
+                    expectedRemainingPaise: session.remainingPaise,
+                    deviceId: $('deviceSelect').value || undefined,
+                  },
+                });
+                sDraft.splitAmt = '';
+                sDraft.splitUpiConfirmed = false;
+                await refreshLiveViews();
+              } catch (e) { handleActionError(e); }
+            },
+          }),
+        ]) : null,
+        el('div', { class: 'row' }, [
+          session.remainingPaise > 0 ? el('button', {
+            type: 'button',
+            text: 'Discount 10%',
+            onclick: async () => {
+              const res = await openDialog({
+                title: `Apply 10% discount to ${table.tableLabel}`,
+                reasons: ['Regular guest', 'Service recovery', 'Staff meal', 'Promo offer'],
+                textLabel: 'Reason (required)',
+                textPlaceholder: 'Reason for discount',
+                textRequired: true,
+                confirmText: 'Apply discount',
               });
-              await refreshLiveViews();
-            } catch (e) { handleActionError(e); }
-          },
-        }) : null,
-        session.remainingPaise > 0 ? el('button', {
-          class: 'danger',
-          text: 'Waive balance',
-          onclick: async () => {
-            try {
-              const reason = window.prompt('Waive reason (Manager/Owner only):') || '';
-              await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/waive`, {
-                method: 'POST',
-                body: { reason },
+              if (!res) return;
+              try {
+                await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/discount`, {
+                  method: 'POST',
+                  body: { discountType: 'PERCENT_BPS', discountValue: 1000, reason: res.text },
+                });
+                await refreshLiveViews();
+              } catch (e) { handleActionError(e); }
+            },
+          }) : null,
+          session.remainingPaise > 0 ? el('button', {
+            type: 'button',
+            class: 'danger',
+            text: 'Waive balance',
+            onclick: async () => {
+              const res = await openDialog({
+                title: `Waive remaining balance (${formatPaise(session.remainingPaise)})`,
+                description: 'Manager or Owner only. This action is audit logged.',
+                reasons: ['No-show write-off', 'Service recovery', 'Owner comp', 'Billing correction'],
+                textLabel: 'Reason (required)',
+                textPlaceholder: 'Reason for waiving balance',
+                textRequired: true,
+                confirmText: 'Waive balance',
+                confirmDanger: true,
               });
-              await refreshLiveViews();
-            } catch (e) { handleActionError(e); }
-          },
-        }) : null,
-        el('button', {
-          text: 'UPI Link',
-          onclick: async () => {
-            try {
-              const qr = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/upi-qr`);
-              showStatus($('status'), `UPI (${formatPaise(qr.amountPaise)}): ${qr.qrPayload}`, 'ok');
-            } catch (e) { handleActionError(e); }
-          },
-        }),
-        session.lastKotPrintedAt ? el('button', {
-          text: 'Reprint last KOT',
-          onclick: () => openPrint('session', session.id, 'REPRINT_KOT'),
-        }) : null,
+              if (!res) return;
+              try {
+                await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/waive`, {
+                  method: 'POST',
+                  body: { reason: res.text },
+                });
+                await refreshLiveViews();
+              } catch (e) { handleActionError(e); }
+            },
+          }) : null,
+          el('button', {
+            type: 'button',
+            text: 'UPI Link',
+            onclick: async () => {
+              try {
+                const qr = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/upi-qr`);
+                showStatus($('status'), `UPI (${formatPaise(qr.amountPaise)}): ${qr.qrPayload}`, 'ok');
+              } catch (e) { handleActionError(e); }
+            },
+          }),
+          session.lastKotPrintedAt ? el('button', {
+            type: 'button',
+            text: 'Reprint last KOT',
+            onclick: () => openPrint('session', session.id, 'REPRINT_KOT'),
+          }) : null,
+        ]),
       ]),
     ]);
     more.open = openSessionMoreIds.has(session.id);
@@ -686,9 +843,20 @@
     return more;
   }
 
+  function renderBillTotals(label, amountPaise, subText) {
+    const box = $('billTotalsBox');
+    clear(box);
+    box.appendChild(el('div', { class: 'bill-total-row' }, [
+      el('span', { class: 'bill-total-label', text: label }),
+      el('span', { class: 'bill-total-amount', text: formatPaise(amountPaise) }),
+    ]));
+    if (subText) {
+      box.appendChild(el('div', { class: 'bill-total-sub', text: subText }));
+    }
+  }
+
   function renderBillPane() {
     const header = $('billHeader');
-    const meta = $('billMeta');
     const actions = $('billActionsBox');
     clear(header);
     clear(actions);
@@ -697,39 +865,53 @@
 
     // Case 1: Walk-in counter
     if (selectedTarget.kind === 'walkin') {
-      header.appendChild(el('h2', { text: 'Walk-in Counter' }));
-      meta.textContent = 'Add items from the Order tab, then send to kitchen or settle now.';
+      header.appendChild(el('div', { class: 'bill-header-top' }, [
+        el('h2', { text: 'Walk-in Counter' }),
+        el('span', { class: 'badge accent', text: 'Counter' }),
+      ]));
+      header.appendChild(el('div', { class: 'muted', text: 'Select items from Order tab, then send or settle.' }));
       clear($('sentItemsBox'));
-      $('walkInInputs').className = 'row';
+      $('walkInInputs').className = 'walkin-fields';
+
+      renderBillTotals('Draft subtotal', draftSubtotal, draftSubtotal > 0 ? 'Final tax calculated by server.' : 'Add items to start a bill.');
+
       if (draftSubtotal > 0) {
         const wDraft = getOrderDraft('__walkin__');
         const upiCb = el('input', { type: 'checkbox' });
         upiCb.checked = wDraft.upiArrived;
         upiCb.addEventListener('change', () => { wDraft.upiArrived = upiCb.checked; });
 
-        const btnSend = el('button', { class: 'big primary', text: 'Send to kitchen' });
+        const btnSend = el('button', { type: 'button', class: 'big primary', text: 'Send to kitchen' });
         btnSend.addEventListener('click', withBusy(btnSend, () => submitWalkIn('KITCHEN')));
 
-        const btnCash = el('button', { class: 'big', text: `Settle Cash (~${formatPaise(draftSubtotal)})` });
+        const btnCash = el('button', { type: 'button', class: 'big secondary', text: 'Settle Cash' });
         btnCash.addEventListener('click', withBusy(btnCash, () => submitWalkIn('CASH')));
 
-        const btnUpi = el('button', { class: 'big', text: 'UPI received' });
+        const btnUpi = el('button', { type: 'button', class: 'big', text: 'UPI received' });
         btnUpi.addEventListener('click', withBusy(btnUpi, async () => {
           if (!upiCb.checked) throw new Error('Tick "Money arrived" to confirm UPI.');
           await submitWalkIn('UPI');
         }));
 
-        actions.appendChild(el('div', { class: 'row' }, [btnSend, btnCash]));
         actions.appendChild(buildCashChangeWidget(draftSubtotal, wDraft));
-        actions.appendChild(el('div', { class: 'row' }, [el('label', {}, [upiCb, ' Money arrived']), btnUpi]));
+        actions.appendChild(el('div', { class: 'action-grid-2' }, [btnSend, btnCash]));
+        actions.appendChild(el('div', { class: 'row' }, [
+          el('label', { class: 'check-label' }, [upiCb, el('span', { text: 'Money arrived' })]),
+          btnUpi,
+        ]));
       } else {
-        actions.appendChild(el('button', { text: 'Open Order Entry', onclick: () => setTab('order') }));
+        actions.appendChild(el('button', {
+          type: 'button',
+          class: 'primary big action-full',
+          text: 'Open Order Entry',
+          onclick: () => setTab('order'),
+        }));
       }
       return;
     }
 
     // Case 2: Table service
-    $('walkInInputs').className = 'row hidden';
+    $('walkInInputs').className = 'walkin-fields hidden';
     const table = tablesCache.find((t) => t.id === selectedTarget.tableId);
     if (!table) {
       selectedTarget = { kind: 'walkin' };
@@ -737,23 +919,35 @@
       return;
     }
 
-    header.appendChild(el('h2', {}, [
-      `Table ${table.tableLabel} `,
+    header.appendChild(el('div', { class: 'bill-header-top' }, [
+      el('h2', { text: `Table ${table.tableLabel}` }),
       el('span', { class: `badge ${table.state.toLowerCase()}`, text: STATE_LABELS[table.state] || table.state }),
     ]));
-    meta.textContent = `${table.area}${table.seatedMinutes !== null && table.state !== 'FREE' ? ` · ${table.seatedMinutes} min seated` : ''}`;
+    header.appendChild(el('div', { class: 'row-between' }, [
+      el('span', {
+        class: 'muted num',
+        text: `${table.area}${table.seatedMinutes !== null && table.state !== 'FREE' ? ` · ${table.seatedMinutes} min seated` : ''}`,
+      }),
+      el('button', { type: 'button', text: 'Walk-in', onclick: () => { selectedTarget = { kind: 'walkin' }; renderFloorPane(); renderBillPane(); } }),
+    ]));
 
     const session = table.activeSession || (table.unpaidSessions && table.unpaidSessions[0]) || null;
     renderSentItemsForSession(session);
 
     // State: FREE
     if (table.state === 'FREE') {
+      renderBillTotals('Draft subtotal', draftSubtotal, draftSubtotal > 0 ? 'Send KOT to open this table.' : 'Table is free.');
       if (draftSubtotal > 0) {
-        const sendKot = el('button', { class: 'big primary', text: 'Send KOT' });
+        const sendKot = el('button', { type: 'button', class: 'big primary action-full', text: 'Send KOT' });
         sendKot.addEventListener('click', withBusy(sendKot, () => sendTableRound(table)));
-        actions.appendChild(el('div', { class: 'row' }, [sendKot]));
+        actions.appendChild(sendKot);
       } else {
-        actions.appendChild(el('button', { class: 'primary', text: 'Add items to open table', onclick: () => setTab('order') }));
+        actions.appendChild(el('button', {
+          type: 'button',
+          class: 'primary big action-full',
+          text: 'Add items to open table',
+          onclick: () => setTab('order'),
+        }));
       }
       return;
     }
@@ -761,25 +955,35 @@
     if (!session) return;
     const sDraft = getSessionDraft(session.id);
 
-    // Draft round pending on an open table (Running or Bill printed)
+    const subText = session.paidPaise > 0
+      ? `Total ${formatPaise(session.totalPaise)} · Paid ${formatPaise(session.paidPaise)}${draftSubtotal > 0 ? ` · +Draft ${formatPaise(draftSubtotal)}` : ''}`
+      : (draftSubtotal > 0 ? `+Draft ${formatPaise(draftSubtotal)} (unsent)` : `${session.orderCount} round${session.orderCount === 1 ? '' : 's'} on bill`);
+    renderBillTotals(
+      session.remainingPaise > 0 && session.paidPaise > 0 ? 'Remaining' : 'Total',
+      session.remainingPaise > 0 && session.paidPaise > 0 ? session.remainingPaise : session.totalPaise,
+      subText,
+    );
+
     if (draftSubtotal > 0 && session.closedAt === null) {
-      const addKotBtn = el('button', { class: 'big primary', text: 'Add & Print New KOT' });
+      const addKotBtn = el('button', { type: 'button', class: 'big primary action-full', text: 'Add & Print New KOT' });
       addKotBtn.addEventListener('click', withBusy(addKotBtn, () => sendTableRound(table)));
-      actions.appendChild(el('div', { class: 'row' }, [addKotBtn]));
+      actions.appendChild(addKotBtn);
     }
 
-    // State: RUNNING or UNPAID (bill not yet printed) -> Primary: Print New KOT (if pending) + Print Bill
+    // State: RUNNING or UNPAID (bill not yet printed)
     if (table.state === 'RUNNING' || table.state === 'UNPAID') {
-      const row = el('div', { class: 'row' });
+      const row = el('div', { class: table.unprintedKotItemCount > 0 ? 'action-grid-2' : '' });
       if (table.unprintedKotItemCount > 0) {
         row.appendChild(el('button', {
-          class: draftSubtotal > 0 ? '' : 'big primary',
-          text: `Print New KOT (${table.unprintedKotItemCount})`,
+          type: 'button',
+          class: draftSubtotal > 0 ? 'big secondary' : 'big primary',
+          text: `New KOT (${table.unprintedKotItemCount})`,
           onclick: () => openPrint('session', session.id, 'KOT'),
         }));
       }
       const printBillBtn = el('button', {
-        class: draftSubtotal === 0 && table.unprintedKotItemCount === 0 ? 'big primary' : 'big',
+        type: 'button',
+        class: draftSubtotal === 0 && table.unprintedKotItemCount === 0 ? 'big primary action-full' : 'big secondary',
         text: 'Print Bill',
       });
       printBillBtn.addEventListener('click', withBusy(printBillBtn, async () => {
@@ -792,7 +996,7 @@
       return;
     }
 
-    // State: BILL_PRINTED -> Primary: Cash (with change calc) + UPI + Reprint Bill
+    // State: BILL_PRINTED
     if (table.state === 'BILL_PRINTED') {
       const upiCb = el('input', { type: 'checkbox' });
       upiCb.checked = sDraft.upiArrived;
@@ -800,7 +1004,7 @@
 
       const cashKey = uuid();
       const upiKey = uuid();
-      const cashBtn = el('button', { class: 'big primary', text: `Settle Cash (${formatPaise(session.remainingPaise)})` });
+      const cashBtn = el('button', { type: 'button', class: 'big primary', text: `Cash ${formatPaise(session.remainingPaise)}` });
       cashBtn.addEventListener('click', withBusy(cashBtn, async () => {
         const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
           method: 'POST',
@@ -819,7 +1023,7 @@
         await refreshLiveViews();
       }));
 
-      const upiBtn = el('button', { class: 'big', text: `UPI received (${formatPaise(session.remainingPaise)})` });
+      const upiBtn = el('button', { type: 'button', class: 'big secondary', text: `UPI ${formatPaise(session.remainingPaise)}` });
       upiBtn.addEventListener('click', withBusy(upiBtn, async () => {
         if (!upiCb.checked) throw new Error('Tick "Money arrived" to confirm UPI.');
         const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
@@ -841,36 +1045,36 @@
       }));
 
       actions.appendChild(buildCashChangeWidget(session.remainingPaise, sDraft));
-      actions.appendChild(el('div', { class: 'row' }, [cashBtn]));
-      actions.appendChild(el('div', { class: 'row' }, [el('label', {}, [upiCb, ' Money arrived']), upiBtn]));
-      actions.appendChild(el('div', { class: 'row' }, [
-        el('button', { text: 'Reprint Bill', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
+      actions.appendChild(el('div', { class: 'action-grid-2' }, [cashBtn, upiBtn]));
+      actions.appendChild(el('div', { class: 'row-between' }, [
+        el('label', { class: 'check-label' }, [upiCb, el('span', { text: 'UPI arrived' })]),
+        el('button', { type: 'button', text: 'Reprint Bill', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
       ]));
       actions.appendChild(renderSessionMore(table, session, sDraft));
       return;
     }
 
-    // State: PAID -> Primary: Clear Table & Reprint Receipt
+    // State: PAID
     if (table.state === 'PAID') {
-      const clearBtn = el('button', { class: 'big primary', text: 'Clear Table' });
+      const clearBtn = el('button', { type: 'button', class: 'big primary', text: 'Clear Table' });
       clearBtn.addEventListener('click', withBusy(clearBtn, async () => {
         await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/close`, { method: 'POST' });
         showStatus($('status'), `Table ${table.tableLabel} is now free.`, 'ok');
         await refreshLiveViews();
       }));
-      actions.appendChild(el('div', { class: 'row' }, [
+      actions.appendChild(el('div', { class: 'action-grid-2' }, [
         clearBtn,
-        el('button', { text: 'Reprint Receipt', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
+        el('button', { type: 'button', class: 'big secondary', text: 'Reprint Receipt', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
       ]));
     }
   }
 
-  // --- Standalone Orders Queue (Finding #7: remainingPaise on Cash/UPI + expectedRemainingPaise!) ---
+  // --- Orders Queue Tab ---
   function renderOrderCard(o) {
     const draft = getOrderDraft(o.orderId);
     const primaryRow = el('div', { class: 'row' });
     const addBig = (label, cls, fn) => {
-      const b = el('button', { class: `big ${cls || ''}`, text: label });
+      const b = el('button', { type: 'button', class: `big ${cls || ''}`, text: label });
       b.addEventListener('click', withBusy(b, fn));
       primaryRow.appendChild(b);
     };
@@ -902,7 +1106,7 @@
       upiCb.checked = draft.upiArrived;
       upiCb.addEventListener('change', () => { draft.upiArrived = upiCb.checked; });
 
-      addBig(`Cash (${formatPaise(remainingPaise)})`, 'primary', async () => {
+      addBig(`Cash ${formatPaise(remainingPaise)}`, 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
           method: 'POST',
           headers: { 'Idempotency-Key': cashKey },
@@ -920,8 +1124,8 @@
         ]);
         await refreshLiveViews();
       });
-      primaryRow.appendChild(el('label', {}, [upiCb, ' UPI arrived']));
-      addBig(`UPI received (${formatPaise(remainingPaise)})`, '', async () => {
+      primaryRow.appendChild(el('label', { class: 'check-label' }, [upiCb, el('span', { text: 'UPI arrived' })]));
+      addBig(`UPI ${formatPaise(remainingPaise)}`, 'secondary', async () => {
         if (!upiCb.checked) throw new Error('Tick "UPI arrived" first.');
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
           method: 'POST',
@@ -949,74 +1153,109 @@
 
     const splitAmt = el('input', { type: 'number', step: '0.01', placeholder: 'Split Rs', value: draft.splitAmt });
     splitAmt.addEventListener('input', () => { draft.splitAmt = splitAmt.value; });
-    const splitMethod = el('select', {}, [el('option', { value: 'CASH', text: 'CASH' }), el('option', { value: 'UPI', text: 'UPI' })]);
+    const splitMethod = el('select', {}, [
+      el('option', { value: 'CASH', text: 'Cash' }),
+      el('option', { value: 'UPI', text: 'UPI' }),
+    ]);
     splitMethod.value = draft.splitMethod;
     const splitUpiCb = el('input', { type: 'checkbox' });
     splitUpiCb.checked = draft.splitUpiConfirmed;
     splitUpiCb.addEventListener('change', () => { draft.splitUpiConfirmed = splitUpiCb.checked; });
-    const splitUpiWrap = el('label', { class: splitMethod.value === 'UPI' ? '' : 'hidden' }, [splitUpiCb, ' Money arrived']);
+    const splitUpiWrap = el('label', { class: splitMethod.value === 'UPI' ? 'check-label' : 'check-label hidden' }, [
+      splitUpiCb,
+      el('span', { text: 'Money arrived' }),
+    ]);
     splitMethod.addEventListener('change', () => {
       draft.splitMethod = splitMethod.value;
-      splitUpiWrap.className = splitMethod.value === 'UPI' ? '' : 'hidden';
+      splitUpiWrap.className = splitMethod.value === 'UPI' ? 'check-label' : 'check-label hidden';
     });
 
     const more = el('details', { class: 'more-box' }, [
       el('summary', { text: 'More' }),
-      el('div', { class: 'row' }, [
-        el('button', { text: `Print Receipt (${selectedWidth()}mm)`, onclick: () => openPrint('order', o.orderId, 'RECEIPT') }),
-        el('button', { text: `Print KOT (${selectedWidth()}mm)`, onclick: () => openPrint('order', o.orderId, 'KOT') }),
-      ]),
-      !isDineIn && isUnpaid && !isVoid ? el('div', { class: 'row' }, [
-        splitMethod,
-        splitAmt,
-        splitUpiWrap,
-        el('button', {
-          text: 'Split pay',
-          onclick: async () => {
-            try {
-              if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
-                throw new Error('Tick "Money arrived" to confirm UPI split payment.');
-              }
-              await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
-                method: 'POST',
-                headers: { 'Idempotency-Key': uuid() },
-                body: {
-                  method: splitMethod.value,
-                  upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
-                  amountPaise: parseRupeesToPaise(splitAmt.value),
-                  expectedTotalPaise: o.totalPaise,
-                  expectedRemainingPaise: remainingPaise,
-                  deviceId: $('deviceSelect').value || undefined,
-                },
+      el('div', { class: 'more-body' }, [
+        el('div', { class: 'row' }, [
+          el('button', { type: 'button', text: `Print Receipt (${selectedWidth()}mm)`, onclick: () => openPrint('order', o.orderId, 'RECEIPT') }),
+          el('button', { type: 'button', text: `Print KOT (${selectedWidth()}mm)`, onclick: () => openPrint('order', o.orderId, 'KOT') }),
+        ]),
+        !isDineIn && isUnpaid && !isVoid ? el('div', { class: 'row' }, [
+          splitMethod,
+          splitAmt,
+          splitUpiWrap,
+          el('button', {
+            type: 'button',
+            text: 'Split pay',
+            onclick: async () => {
+              try {
+                if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
+                  throw new Error('Tick "Money arrived" to confirm UPI split payment.');
+                }
+                await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
+                  method: 'POST',
+                  headers: { 'Idempotency-Key': uuid() },
+                  body: {
+                    method: splitMethod.value,
+                    upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
+                    amountPaise: parseRupeesToPaise(splitAmt.value),
+                    expectedTotalPaise: o.totalPaise,
+                    expectedRemainingPaise: remainingPaise,
+                    deviceId: $('deviceSelect').value || undefined,
+                  },
+                });
+                draft.splitAmt = '';
+                draft.splitUpiConfirmed = false;
+                await refreshLiveViews();
+              } catch (e) { handleActionError(e); }
+            },
+          }),
+          el('button', {
+            type: 'button',
+            text: 'Discount 10%',
+            onclick: async () => {
+              const res = await openDialog({
+                title: `Apply 10% discount to #${o.orderNumber}`,
+                reasons: ['Regular guest', 'Service recovery', 'Staff meal', 'Promo offer'],
+                textLabel: 'Reason (required)',
+                textPlaceholder: 'Reason for discount',
+                textRequired: true,
+                confirmText: 'Apply discount',
               });
-              draft.splitAmt = '';
-              draft.splitUpiConfirmed = false;
-              await refreshLiveViews();
-            } catch (e) { handleActionError(e); }
-          },
-        }),
-        el('button', {
-          text: 'Discount (10%)',
-          onclick: async () => {
-            try {
-              const reason = window.prompt('Discount reason:') || '';
-              await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/discount`, { method: 'POST', body: { discountType: 'PERCENT_BPS', discountValue: 1000, reason } });
-              await refreshLiveViews();
-            } catch (e) { handleActionError(e); }
-          },
-        }),
-        el('button', {
-          class: 'danger',
-          text: 'Waive',
-          onclick: async () => {
-            try {
-              const reason = window.prompt('Waive reason (Manager/Owner only):') || '';
-              await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/waive`, { method: 'POST', body: { reason } });
-              await refreshLiveViews();
-            } catch (e) { handleActionError(e); }
-          },
-        }),
-      ]) : isDineIn ? el('div', { class: 'muted', text: 'Dine-in order — settle from the Floor table bill.' }) : null,
+              if (!res) return;
+              try {
+                await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/discount`, {
+                  method: 'POST',
+                  body: { discountType: 'PERCENT_BPS', discountValue: 1000, reason: res.text },
+                });
+                await refreshLiveViews();
+              } catch (e) { handleActionError(e); }
+            },
+          }),
+          el('button', {
+            type: 'button',
+            class: 'danger',
+            text: 'Waive',
+            onclick: async () => {
+              const res = await openDialog({
+                title: `Waive balance for #${o.orderNumber}`,
+                description: 'Manager or Owner only. This action is audit logged.',
+                reasons: ['No-show write-off', 'Service recovery', 'Owner comp', 'Billing correction'],
+                textLabel: 'Reason (required)',
+                textPlaceholder: 'Reason for waiving balance',
+                textRequired: true,
+                confirmText: 'Waive balance',
+                confirmDanger: true,
+              });
+              if (!res) return;
+              try {
+                await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/waive`, {
+                  method: 'POST',
+                  body: { reason: res.text },
+                });
+                await refreshLiveViews();
+              } catch (e) { handleActionError(e); }
+            },
+          }),
+        ]) : isDineIn ? el('div', { class: 'muted', text: 'Dine-in order — settle from the Floor table bill.' }) : null,
+      ]),
     ]);
     more.open = openOrderMoreIds.has(o.orderId);
     more.addEventListener('toggle', () => {
@@ -1028,15 +1267,20 @@
       ? `Total ${formatPaise(o.totalPaise)} · Paid ${formatPaise(o.paidPaise)} · Remaining ${formatPaise(remainingPaise)}`
       : formatPaise(o.totalPaise);
 
-    return el('div', { class: 'card' }, [
-      el('div', {}, [
-        el('strong', { text: `#${o.orderNumber} ` }),
-        el('span', { class: 'badge', text: o.channel }),
-        el('span', { class: 'badge running', text: o.orderStatus }),
-        el('span', { class: `badge ${o.paymentStatus === 'PAID' ? 'paid' : 'unpaid'}`, text: o.paymentStatus }),
-        o.tableLabel ? el('span', { class: 'badge', text: `Table ${o.tableLabel}` }) : null,
+    return el('div', { class: 'card stack-sm' }, [
+      el('div', { class: 'row-between' }, [
+        el('strong', { text: `#${o.orderNumber}` }),
+        el('div', { class: 'row' }, [
+          el('span', { class: 'badge', text: o.channel }),
+          el('span', { class: 'badge running', text: o.orderStatus }),
+          el('span', { class: `badge ${o.paymentStatus === 'PAID' ? 'paid' : 'unpaid'}`, text: o.paymentStatus }),
+          o.tableLabel ? el('span', { class: 'badge accent', text: `Table ${o.tableLabel}` }) : null,
+        ]),
       ]),
-      el('div', { class: 'muted', text: `${summaryText} — ${(o.items || []).map((i) => (i.activeQuantity ?? i.quantity) + 'x ' + i.name).join(', ')}` }),
+      el('div', {
+        class: 'muted num',
+        text: `${summaryText} — ${(o.items || []).map((i) => (i.activeQuantity ?? i.quantity) + 'x ' + i.name).join(', ')}`,
+      }),
       !isDineIn && isUnpaid && !isVoid && remainingPaise > 0 && o.orderStatus !== 'PENDING_ACK' && o.orderStatus !== 'PENDING_ACCEPTANCE' && o.orderStatus !== 'PREPARING'
         ? buildCashChangeWidget(remainingPaise, draft)
         : null,
@@ -1055,13 +1299,15 @@
   async function refreshOrders() {
     const data = await api('/api/v1/staff/orders');
     ordersCache = data.orders || [];
+    const activeCount = ordersCache.filter((o) => !['COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.orderStatus)).length;
+    $('ordersCountBadge').textContent = String(activeCount);
     const box = $('ordersBox');
     clear(box);
     if (ordersCache.length === 0) {
-      box.textContent = 'No orders yet.';
+      box.appendChild(el('div', { class: 'card muted', text: 'No orders yet.' }));
       return;
     }
-    for (const o of ordersCache.slice(0, 25)) box.appendChild(renderOrderCard(o));
+    for (const o of ordersCache.slice(0, 30)) box.appendChild(renderOrderCard(o));
   }
 
   async function refreshDevices() {
@@ -1098,7 +1344,7 @@
     } catch {
       lastEventId = '';
     }
-    if (sse) sse.close();
+    stopLiveStream();
     sse = new EventSource(`/api/v1/staff/kitchen/stream?lastEventId=${encodeURIComponent(lastEventId)}`);
     sse.addEventListener('order_status', () => {
       scheduleLiveRefresh();
@@ -1106,9 +1352,10 @@
     sse.onerror = () => {};
   }
 
-  // Keyboard shortcuts (keyboard-only billing workflow)
+  // Keyboard shortcuts (unchanged + Alt+Q Orders, Alt+D Day-End)
   document.addEventListener('keydown', (e) => {
     if (!e.altKey || $('appSection').classList.contains('hidden')) return;
+    if (document.querySelector('dialog[open]')) return;
     const k = e.key.toLowerCase();
     if (k === 'f') {
       e.preventDefault();
@@ -1116,6 +1363,12 @@
     } else if (k === 'o') {
       e.preventDefault();
       setTab('order');
+    } else if (k === 'q') {
+      e.preventDefault();
+      setTab('orders');
+    } else if (k === 'd') {
+      e.preventDefault();
+      setTab('dayend');
     } else if (k === 'k') {
       e.preventDefault();
       setTab('order');
@@ -1135,6 +1388,8 @@
 
   $('tabFloorBtn').addEventListener('click', () => setTab('floor'));
   $('tabOrderBtn').addEventListener('click', () => setTab('order'));
+  $('tabOrdersBtn').addEventListener('click', () => setTab('orders'));
+  $('tabDayEndBtn').addEventListener('click', () => setTab('dayend'));
   $('walkInTargetBtn').addEventListener('click', () => {
     selectedTarget = { kind: 'walkin' };
     setTab('order');
@@ -1143,21 +1398,41 @@
   });
 
   async function onAuthenticated(me) {
+    isAuthenticated = true;
     $('loginSection').classList.add('hidden');
     $('appSection').classList.remove('hidden');
-    $('staffWho').textContent = `${me.user.fullName} (${me.role || 'STAFF'})`;
+    $('viewTabs').classList.remove('hidden');
+    $('topbarControls').classList.remove('hidden');
+    $('loginNotice').className = 'muted';
+    $('loginNotice').textContent = 'Sign in to open billing and table service.';
+    $('staffWho').textContent = `${me.user.fullName} · ${me.role || 'STAFF'}`;
     const cafeData = await api('/api/v1/staff/cafe');
     currentCafeSlug = cafeData.cafe.slug;
     await refreshAll();
     await startLiveStream();
+    setTab(activeTab);
   }
 
-  $('loginBtn').addEventListener('click', withBusy($('loginBtn'), async () => {
-    await api('/api/v1/auth/staff/login', { method: 'POST', body: { identifier: $('loginEmail').value.trim(), password: $('loginPass').value } });
-    const me = await api('/api/v1/auth/staff/me');
-    await onAuthenticated(me);
-    showStatus($('status'), 'Signed in.', 'ok');
-  }));
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('loginBtn');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      await api('/api/v1/auth/staff/login', {
+        method: 'POST',
+        skipAuthHandler: true,
+        body: { identifier: $('loginEmail').value.trim(), password: $('loginPass').value },
+      });
+      const me = await api('/api/v1/auth/staff/me');
+      await onAuthenticated(me);
+      showStatus($('status'), 'Signed in.', 'ok');
+    } catch (err) {
+      showStatus($('status'), err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
 
   $('refreshAllBtn').addEventListener('click', withBusy($('refreshAllBtn'), refreshAll));
 
@@ -1165,10 +1440,23 @@
     const d = await api(`/api/v1/staff/day-end/${encodeURIComponent($('dayEndDate').value)}`);
     const box = $('dayEndPreviewBox');
     clear(box);
-    box.className = 'card';
-    box.appendChild(el('div', { text: `Status: ${d.status} | Sales: ${formatPaise(d.totalSalesPaise)} | Tax: ${formatPaise(d.totalTaxPaise)}` }));
-    box.appendChild(el('div', { text: `Expected Cash: ${formatPaise(d.expectedCashPaise)} | Expected UPI: ${formatPaise(d.expectedUpiPaise)} | Refunds: ${formatPaise(d.totalRefundsPaise)} | Waived: ${formatPaise(d.totalWaivedPaise)}` }));
-    box.appendChild(el('div', { text: `Open orders: ${d.unclosedOrdersCount} | Unsettled sessions: ${d.unsettledSessionsCount} | Unacked mismatches: ${d.unacknowledgedMismatchCount}` }));
+    box.className = 'kpi-grid';
+    const addKpi = (label, value) => {
+      box.appendChild(el('div', { class: 'kpi-box' }, [
+        el('div', { class: 'kpi-label', text: label }),
+        el('div', { class: 'kpi-value', text: value }),
+      ]));
+    };
+    addKpi('Status', d.status);
+    addKpi('Total sales', formatPaise(d.totalSalesPaise));
+    addKpi('Tax', formatPaise(d.totalTaxPaise));
+    addKpi('Expected cash', formatPaise(d.expectedCashPaise));
+    addKpi('Expected UPI', formatPaise(d.expectedUpiPaise));
+    addKpi('Refunds', formatPaise(d.totalRefundsPaise));
+    addKpi('Waived', formatPaise(d.totalWaivedPaise));
+    addKpi('Open orders', String(d.unclosedOrdersCount));
+    addKpi('Unsettled bills', String(d.unsettledSessionsCount));
+    addKpi('Unacked mismatches', String(d.unacknowledgedMismatchCount));
   }));
 
   $('closeDayEndBtn').addEventListener('click', withBusy($('closeDayEndBtn'), async () => {
@@ -1179,15 +1467,15 @@
         overrideReason: $('overrideReason').value.trim() || null,
       },
     });
-    showStatus($('status'), `Day-end closed! Variance: ${formatPaise(res.cashVariancePaise)}`, 'ok');
+    showStatus($('status'), `Day-end closed. Cash variance: ${formatPaise(res.cashVariancePaise)}.`, 'ok');
   }));
 
   $('logoutBtn').addEventListener('click', async () => {
-    if (sse) sse.close();
-    if (refreshTimer) clearTimeout(refreshTimer);
-    await api('/api/v1/auth/staff/logout', { method: 'POST' }).catch(() => {});
+    stopLiveStream();
+    isAuthenticated = false;
+    await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
     location.reload();
   });
 
-  api('/api/v1/auth/staff/me').then(onAuthenticated).catch(() => {});
+  api('/api/v1/auth/staff/me', { skipAuthHandler: true }).then(onAuthenticated).catch(() => {});
 })();

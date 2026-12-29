@@ -3,47 +3,82 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>.ZIP — Kitchen Queue Test Screen</title>
+  <title>.ZIP — Kitchen Queue</title>
   <link rel="stylesheet" href="/test/styles.css">
 </head>
-<body>
-  <nav>
-    <a href="/test">Home</a>
-    <a href="/test/counter">Counter</a>
-    <a href="/test/kitchen">Kitchen</a>
-    <a href="/test/setup">Setup</a>
-    <a href="/test/customer">Customer</a>
-  </nav>
-  <h1>Kitchen Queue (Plain Test Screen)</h1>
-  <div id="status" class="hidden"></div>
-
-  <section id="loginSection">
-    <h2>Staff Sign-In</h2>
-    <div class="row">
-      <label>Email: <input id="loginEmail" placeholder="owner@demo.local"></label>
-      <label>Password: <input id="loginPass" type="password"></label>
-      <button id="loginBtn" class="primary">Sign In</button>
+<body class="page-standard">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
+      <nav class="topbar-nav" aria-label="Main navigation">
+        <a class="nav-link" href="/test/counter">Billing</a>
+        <a class="nav-link active" href="/test/kitchen">Kitchen</a>
+        <a class="nav-link" href="/test/setup">Setup</a>
+        <a class="nav-link" href="/test/customer">Customer</a>
+      </nav>
     </div>
-  </section>
-
-  <section id="controlsSection" class="hidden">
-    <div class="row">
-      <strong id="staffWho"></strong>
-      <label>Device: <select id="deviceSelect"></select></label>
-      <button id="heartbeatToggleBtn" class="primary">Start Heartbeat (Online)</button>
-      <button id="refreshBtn">Refresh Queue</button>
-      <button id="logoutBtn">Log out</button>
+    <div id="topbarControls" class="topbar-right hidden">
+      <select id="deviceSelect" aria-label="Kitchen device"></select>
+      <span id="staffWho" class="topbar-chip"></span>
+      <button id="refreshBtn" type="button">Refresh</button>
+      <button id="logoutBtn" type="button">Log out</button>
     </div>
-    <div id="hbInfo" class="muted">Heartbeat stopped.</div>
-  </section>
+  </header>
 
-  <div id="queueSection" class="hidden grid">
-    <section><h2>Pending ACK (60s)</h2><div id="colAck"></div></section>
-    <section><h2>Pending Acceptance</h2><div id="colAcc"></div></section>
-    <section><h2>Not yet (Scheduled)</h2><div id="colNotYet"></div></section>
-    <section><h2>Make now (PREPARING)</h2><div id="colPreparing"></div></section>
-    <section><h2>Ready</h2><div id="colReady"></div></section>
+  <div class="banner-slot">
+    <div id="status" class="hidden" role="status" aria-live="polite"></div>
   </div>
+
+  <main id="loginSection" class="login-shell">
+    <form id="loginForm" class="login-card">
+      <h1>Kitchen Sign-In</h1>
+      <p id="loginNotice" class="muted">Sign in to view the live kitchen queue.</p>
+      <label class="login-field">
+        <span>Email or phone</span>
+        <input id="loginEmail" type="text" autocomplete="username" placeholder="owner@demo.local" required>
+      </label>
+      <label class="login-field">
+        <span>Password</span>
+        <input id="loginPass" type="password" autocomplete="current-password" required>
+      </label>
+      <button id="loginBtn" type="submit" class="primary big">Sign In</button>
+    </form>
+  </main>
+
+  <main id="controlsSection" class="page-container hidden">
+    <div class="kitchen-toolbar card">
+      <div>
+        <h1>Kitchen Queue</h1>
+        <p id="hbInfo" class="muted">Heartbeat stopped.</p>
+      </div>
+      <div class="row">
+        <button id="heartbeatToggleBtn" type="button" class="primary">Start Heartbeat (Online)</button>
+      </div>
+    </div>
+
+    <div id="queueSection" class="kitchen-board hidden">
+      <section class="kitchen-col">
+        <div class="kitchen-col-head"><h2>Pending ACK (60s)</h2><span id="cntAck" class="badge">0</span></div>
+        <div id="colAck" class="stack-sm"></div>
+      </section>
+      <section class="kitchen-col">
+        <div class="kitchen-col-head"><h2>Pending Acceptance</h2><span id="cntAcc" class="badge">0</span></div>
+        <div id="colAcc" class="stack-sm"></div>
+      </section>
+      <section class="kitchen-col">
+        <div class="kitchen-col-head"><h2>Not yet</h2><span id="cntNotYet" class="badge">0</span></div>
+        <div id="colNotYet" class="stack-sm"></div>
+      </section>
+      <section class="kitchen-col">
+        <div class="kitchen-col-head"><h2>Make now</h2><span id="cntPreparing" class="badge running">0</span></div>
+        <div id="colPreparing" class="stack-sm"></div>
+      </section>
+      <section class="kitchen-col">
+        <div class="kitchen-col-head"><h2>Ready</h2><span id="cntReady" class="badge paid">0</span></div>
+        <div id="colReady" class="stack-sm"></div>
+      </section>
+    </div>
+  </main>
 
   <script src="/test/common.js"></script>
   <script src="/test/kitchen.js"></script>

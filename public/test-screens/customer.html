@@ -6,12 +6,23 @@
   <title>.ZIP — Customer Test Screen</title>
   <link rel="stylesheet" href="/test/styles.css">
 </head>
-<body>
-  <nav><a href="/test">Home</a> <a href="/test/kitchen">Kitchen</a> <a href="/test/counter">Counter &amp; Bills</a></nav>
-  <h1>Customer Ordering (Plain Test Screen)</h1>
-  <div id="status" class="hidden"></div>
+<body class="page-standard">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
+      <nav class="topbar-nav" aria-label="Main navigation">
+        <a class="nav-link" href="/test/counter">Billing</a>
+        <a class="nav-link" href="/test/kitchen">Kitchen</a>
+        <a class="nav-link" href="/test/setup">Setup</a>
+        <a class="nav-link active" href="/test/customer">Customer</a>
+      </nav>
+    </div>
+  </header>
+  <main class="page-container stack">
+  <div class="page-header"><h1>Customer Ordering</h1></div>
+  <div id="status" class="hidden" role="status" aria-live="polite"></div>
 
-  <section>
+  <section class="panel stack-sm">
     <h2>1. Select Cafe</h2>
     <div class="row">
       <label>Cafe slug: <input id="cafeSlug" placeholder="demo-cafe"></label>
@@ -76,6 +87,7 @@
     <div id="trackBox" class="muted">No active order yet.</div>
     <div id="upiBox" class="hidden"></div>
   </section>
+  </main>
 
   <script src="/test/common.js"></script>
   <script src="/test/customer.js"></script>

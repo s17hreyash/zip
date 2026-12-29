@@ -1,7 +1,26 @@
+/* .ZIP Setup Screen. Strictly textContent, CSP-safe, 401 session-expired handling (keeps unsent inputs). */
 (function () {
-  const { el, clear, api, showStatus } = window.ZipTest;
+  const { el, clear, api, onUnauthorized, showStatus } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
   let currentCafeSlug = '';
+  let isAuthenticated = false;
+
+  function showSessionExpiredLogin() {
+    isAuthenticated = false;
+    $('setupSection').classList.add('hidden');
+    $('topbarControls').classList.add('hidden');
+    $('loginSection').classList.remove('hidden');
+    $('loginNotice').className = 'warn';
+    $('loginNotice').textContent = 'Your login ended. Please sign in again.';
+    $('loginPass').value = '';
+    $('loginEmail').focus();
+  }
+
+  onUnauthorized(() => {
+    if (isAuthenticated) {
+      showSessionExpiredLogin();
+    }
+  });
 
   async function refresh() {
     const [cafeData, devs, tbls, cats] = await Promise.all([
@@ -15,37 +34,67 @@
     const devBox = $('devList');
     clear(devBox);
     for (const d of devs.devices || []) {
-      devBox.appendChild(el('div', { text: `${d.label} (${d.deviceCode}) — ${d.status}` }));
+      devBox.appendChild(el('div', { class: 'setup-list-item', text: `${d.label} (${d.deviceCode}) — ${d.status}` }));
     }
 
     const tblBox = $('tblList');
     clear(tblBox);
     for (const t of tbls.tables || []) {
-      tblBox.appendChild(el('div', { text: `Table ${t.tableLabel} — ${t.area || 'Main'} (${t.isActive ? 'ACTIVE' : 'INACTIVE'})` }));
+      tblBox.appendChild(el('div', { class: 'setup-list-item', text: `Table ${t.tableLabel} · ${t.area || 'Main'} (${t.isActive ? 'ACTIVE' : 'INACTIVE'})` }));
     }
 
     const catSel = $('setupCatSelect');
+    const prevCat = catSel.value;
     clear(catSel);
     for (const c of cats.categories || []) {
       catSel.appendChild(el('option', { value: c.id, text: c.name }));
     }
+    if (prevCat) catSel.value = prevCat;
   }
 
-  async function onAuthenticated() {
+  async function onAuthenticated(me) {
+    isAuthenticated = true;
     $('loginSection').classList.add('hidden');
     $('setupSection').classList.remove('hidden');
+    $('topbarControls').classList.remove('hidden');
+    $('loginNotice').className = 'muted';
+    $('loginNotice').textContent = 'Owner or Manager sign-in to configure devices, tables, UPI, and menu.';
+    if (me && me.user) {
+      $('staffWho').textContent = `${me.user.fullName} · ${me.role || 'STAFF'}`;
+    }
     await refresh();
   }
 
-  $('loginBtn').addEventListener('click', async () => {
+  $('loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('loginBtn');
+    if (btn.disabled) return;
+    btn.disabled = true;
     try {
       await api('/api/v1/auth/staff/login', {
         method: 'POST',
+        skipAuthHandler: true,
         body: { identifier: $('loginEmail').value.trim(), password: $('loginPass').value },
       });
-      await onAuthenticated();
+      const me = await api('/api/v1/auth/staff/me');
+      await onAuthenticated(me);
       showStatus($('status'), 'Signed in.', 'ok');
-    } catch (e) { showStatus($('status'), e.message, 'err'); }
+    } catch (err) {
+      showStatus($('status'), err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('refreshSetupBtn').addEventListener('click', () => refresh().catch((e) => {
+    if (e && e.status === 401 && isAuthenticated) return;
+    showStatus($('status'), e.message, 'err');
+  }));
+
+  $('logoutBtn').addEventListener('click', async () => {
+    isAuthenticated = false;
+    await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
+    location.reload();
   });
 
   $('addDevBtn').addEventListener('click', async () => {
@@ -59,9 +108,14 @@
           osPlatform: 'windows',
         },
       });
+      $('setupDevCode').value = '';
+      $('setupDevLabel').value = '';
       showStatus($('status'), 'Device registered.', 'ok');
       await refresh();
-    } catch (e) { showStatus($('status'), e.message, 'err'); }
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    }
   });
 
   $('addTblBtn').addEventListener('click', async () => {
@@ -71,10 +125,14 @@
         method: 'POST',
         body: { tableLabel: $('setupTblLabel').value.trim(), area },
       });
+      $('setupTblLabel').value = '';
       const url = `${window.location.origin}/test/customer?cafe=${encodeURIComponent(currentCafeSlug)}&table=${encodeURIComponent(res.qrToken)}`;
       showStatus($('status'), `Table ${res.tableLabel} (${res.area}) created! Customer QR URL: ${url}`, 'ok');
       await refresh();
-    } catch (e) { showStatus($('status'), e.message, 'err'); }
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    }
   });
 
   $('saveUpiBtn').addEventListener('click', async () => {
@@ -84,15 +142,22 @@
         body: { upiId: $('setupUpiId').value.trim(), upiPayeeName: $('setupUpiName').value.trim() },
       });
       showStatus($('status'), 'UPI settings saved.', 'ok');
-    } catch (e) { showStatus($('status'), e.message, 'err'); }
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    }
   });
 
   $('addCatBtn').addEventListener('click', async () => {
     try {
       await api('/api/v1/staff/menu/categories', { method: 'POST', body: { name: $('setupCatName').value.trim() } });
+      $('setupCatName').value = '';
       showStatus($('status'), 'Category added.', 'ok');
       await refresh();
-    } catch (e) { showStatus($('status'), e.message, 'err'); }
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    }
   });
 
   $('addItemBtn').addEventListener('click', async () => {
@@ -115,16 +180,22 @@
       $('setupItemRs').value = '';
       $('setupItemCode').value = '';
       $('setupItemFav').checked = false;
-      showStatus($('status'), 'Item added! Click Publish Menu to make it live.', 'ok');
-    } catch (e) { showStatus($('status'), e.message, 'err'); }
+      showStatus($('status'), 'Item added. Click Publish Menu to make it live.', 'ok');
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    }
   });
 
   $('publishMenuBtn').addEventListener('click', async () => {
     try {
       const res = await api('/api/v1/staff/menu/publish', { method: 'POST' });
-      showStatus($('status'), `Menu v${res.versionNumber} published!`, 'ok');
-    } catch (e) { showStatus($('status'), e.message, 'err'); }
+      showStatus($('status'), `Menu v${res.versionNumber} published.`, 'ok');
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    }
   });
 
-  api('/api/v1/auth/staff/me').then(onAuthenticated).catch(() => {});
+  api('/api/v1/auth/staff/me', { skipAuthHandler: true }).then(onAuthenticated).catch(() => {});
 })();

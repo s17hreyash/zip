@@ -3,78 +3,105 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>.ZIP — Quick Setup</title>
+  <title>.ZIP — Setup</title>
   <link rel="stylesheet" href="/test/styles.css">
 </head>
-<body>
-  <nav>
-    <a href="/test">Home</a>
-    <a href="/test/counter">Counter</a>
-    <a href="/test/kitchen">Kitchen</a>
-    <a href="/test/setup">Setup</a>
-    <a href="/test/customer">Customer</a>
-  </nav>
-  <h1>Cafe Quick Setup (Owner / Manager)</h1>
-  <div id="status" class="hidden"></div>
-
-  <section id="loginSection">
-    <h2>Staff Sign-In</h2>
-    <div class="row">
-      <label>Email: <input id="loginEmail" placeholder="owner@demo.local"></label>
-      <label>Password: <input id="loginPass" type="password"></label>
-      <button id="loginBtn" class="primary">Sign In</button>
+<body class="page-standard">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
+      <nav class="topbar-nav" aria-label="Main navigation">
+        <a class="nav-link" href="/test/counter">Billing</a>
+        <a class="nav-link" href="/test/kitchen">Kitchen</a>
+        <a class="nav-link active" href="/test/setup">Setup</a>
+        <a class="nav-link" href="/test/customer">Customer</a>
+      </nav>
     </div>
-  </section>
+    <div id="topbarControls" class="topbar-right hidden">
+      <span id="staffWho" class="topbar-chip"></span>
+      <button id="refreshSetupBtn" type="button">Refresh</button>
+      <button id="logoutBtn" type="button">Log out</button>
+    </div>
+  </header>
 
-  <div id="setupSection" class="hidden grid">
-    <section class="card">
-      <h2>1. Register Device</h2>
-      <div class="row">
-        <input id="setupDevCode" placeholder="Code e.g. C1" maxlength="2">
-        <input id="setupDevLabel" placeholder="Counter 1">
-        <button id="addDevBtn" class="primary">Add Device</button>
-      </div>
-      <div id="devList" class="muted"></div>
-    </section>
-
-    <section class="card">
-      <h2>2. Create Table &amp; QR Link</h2>
-      <div class="row">
-        <input id="setupTblLabel" placeholder="T1">
-        <input id="setupTblArea" placeholder="Area (e.g. Indoor, Patio)" value="Main">
-        <button id="addTblBtn" class="primary">Add Table</button>
-      </div>
-      <div id="tblList" class="muted"></div>
-    </section>
-
-    <section class="card">
-      <h2>3. UPI Settings (Owner only)</h2>
-      <div class="row">
-        <input id="setupUpiId" placeholder="cafe@okicici">
-        <input id="setupUpiName" placeholder="Demo Cafe">
-        <button id="saveUpiBtn" class="primary">Save UPI</button>
-      </div>
-    </section>
-
-    <section class="card">
-      <h2>4. Menu &amp; Publish</h2>
-      <div class="row">
-        <input id="setupCatName" placeholder="Coffee">
-        <button id="addCatBtn">Add Category</button>
-      </div>
-      <div class="row">
-        <select id="setupCatSelect"></select>
-        <input id="setupItemName" placeholder="Cold Coffee">
-        <input id="setupItemRs" type="number" step="1" placeholder="Price Rs">
-        <input id="setupItemCode" placeholder="Code e.g. 101" maxlength="10">
-        <label><input type="checkbox" id="setupItemFav"> Favourite</label>
-        <button id="addItemBtn">Add Item</button>
-      </div>
-      <div class="row">
-        <button id="publishMenuBtn" class="big primary">Publish Menu</button>
-      </div>
-    </section>
+  <div class="banner-slot">
+    <div id="status" class="hidden" role="status" aria-live="polite"></div>
   </div>
+
+  <main id="loginSection" class="login-shell">
+    <form id="loginForm" class="login-card">
+      <h1>Setup Sign-In</h1>
+      <p id="loginNotice" class="muted">Owner or Manager sign-in to configure devices, tables, UPI, and menu.</p>
+      <label class="login-field">
+        <span>Email or phone</span>
+        <input id="loginEmail" type="text" autocomplete="username" placeholder="owner@demo.local" required>
+      </label>
+      <label class="login-field">
+        <span>Password</span>
+        <input id="loginPass" type="password" autocomplete="current-password" required>
+      </label>
+      <button id="loginBtn" type="submit" class="primary big">Sign In</button>
+    </form>
+  </main>
+
+  <main id="setupSection" class="page-container hidden">
+    <div class="page-header">
+      <div>
+        <h1>Cafe Quick Setup</h1>
+        <p class="muted">Configure devices, tables, UPI details, and publish menu changes.</p>
+      </div>
+    </div>
+
+    <div class="setup-grid">
+      <section class="panel stack">
+        <h2>1. Register Device</h2>
+        <div class="row">
+          <input id="setupDevCode" placeholder="Code e.g. C1" maxlength="2" aria-label="Device code">
+          <input id="setupDevLabel" placeholder="Counter 1" aria-label="Device label">
+          <button id="addDevBtn" type="button" class="primary">Add Device</button>
+        </div>
+        <div id="devList" class="setup-list muted"></div>
+      </section>
+
+      <section class="panel stack">
+        <h2>2. Create Table &amp; QR Link</h2>
+        <div class="row">
+          <input id="setupTblLabel" placeholder="T1" aria-label="Table label">
+          <input id="setupTblArea" placeholder="Area (e.g. Indoor, Patio)" value="Main" aria-label="Table area">
+          <button id="addTblBtn" type="button" class="primary">Add Table</button>
+        </div>
+        <div id="tblList" class="setup-list muted"></div>
+      </section>
+
+      <section class="panel stack">
+        <h2>3. UPI Settings (Owner only)</h2>
+        <div class="row">
+          <input id="setupUpiId" placeholder="cafe@okicici" aria-label="UPI ID">
+          <input id="setupUpiName" placeholder="Cafe payee name" aria-label="UPI payee name">
+          <button id="saveUpiBtn" type="button" class="primary">Save UPI</button>
+        </div>
+      </section>
+
+      <section class="panel stack">
+        <h2>4. Menu &amp; Publish</h2>
+        <div class="row">
+          <input id="setupCatName" placeholder="Coffee" aria-label="Category name">
+          <button id="addCatBtn" type="button" class="secondary">Add Category</button>
+        </div>
+        <div class="row">
+          <select id="setupCatSelect" aria-label="Item category"></select>
+          <input id="setupItemName" placeholder="Cold Coffee" aria-label="Item name">
+          <input id="setupItemRs" type="number" step="1" placeholder="Price Rs" aria-label="Item price in rupees">
+          <input id="setupItemCode" placeholder="Code e.g. 101" maxlength="10" aria-label="Short code">
+          <label class="check-label"><input type="checkbox" id="setupItemFav"><span>Favourite</span></label>
+          <button id="addItemBtn" type="button" class="secondary">Add Item</button>
+        </div>
+        <div class="row">
+          <button id="publishMenuBtn" type="button" class="big primary">Publish Menu</button>
+        </div>
+      </section>
+    </div>
+  </main>
 
   <script src="/test/common.js"></script>
   <script src="/test/setup.js"></script>

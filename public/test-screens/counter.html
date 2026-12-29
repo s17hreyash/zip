@@ -3,108 +3,157 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>.ZIP — Billing &amp; Table Service</title>
+  <title>.ZIP — Billing</title>
   <link rel="stylesheet" href="/test/styles.css">
 </head>
-<body>
-  <nav>
-    <a href="/test">Home</a>
-    <a href="/test/counter">Billing</a>
-    <a href="/test/kitchen">Kitchen</a>
-    <a href="/test/setup">Setup</a>
-    <a href="/test/customer">Customer</a>
-  </nav>
-  <h1>Billing &amp; Table Service</h1>
-  <div id="status" class="hidden"></div>
-  <div id="postActionBar" class="ok hidden"></div>
-
-  <section id="loginSection">
-    <h2>Staff Sign-In</h2>
-    <div class="row">
-      <label>Email: <input id="loginEmail" placeholder="owner@demo.local"></label>
-      <label>Password: <input id="loginPass" type="password"></label>
-      <button id="loginBtn" class="primary big">Sign In</button>
+<body class="pos-body">
+  <header class="topbar">
+    <div class="topbar-left">
+      <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
+      <nav class="topbar-nav" aria-label="Main navigation">
+        <a class="nav-link active" href="/test/counter">Billing</a>
+        <a class="nav-link" href="/test/kitchen">Kitchen</a>
+        <a class="nav-link" href="/test/setup">Setup</a>
+        <a class="nav-link" href="/test/customer">Customer</a>
+      </nav>
+      <div id="viewTabs" class="view-tabs hidden" role="tablist" aria-label="Billing views">
+        <button id="tabFloorBtn" type="button" class="view-tab active" role="tab" aria-selected="true">Floor</button>
+        <button id="tabOrderBtn" type="button" class="view-tab" role="tab" aria-selected="false">Order</button>
+        <button id="tabOrdersBtn" type="button" class="view-tab" role="tab" aria-selected="false">
+          <span>Orders</span>
+          <span id="ordersCountBadge" class="tab-count">0</span>
+        </button>
+        <button id="tabDayEndBtn" type="button" class="view-tab" role="tab" aria-selected="false">Day-End</button>
+      </div>
     </div>
-  </section>
 
-  <div id="appSection" class="hidden">
-    <section class="row">
-      <strong id="staffWho"></strong>
-      <label>Device: <select id="deviceSelect"></select></label>
-      <label>Width:
-        <select id="paperWidthSelect">
-          <option value="80">80mm</option>
-          <option value="58">58mm</option>
-        </select>
+    <div id="topbarControls" class="topbar-right hidden">
+      <select id="deviceSelect" aria-label="Active billing device"></select>
+      <select id="paperWidthSelect" aria-label="Receipt width">
+        <option value="80">80mm</option>
+        <option value="58">58mm</option>
+      </select>
+      <span id="staffWho" class="topbar-chip"></span>
+      <button id="refreshAllBtn" type="button">Refresh</button>
+      <button id="logoutBtn" type="button">Log out</button>
+    </div>
+  </header>
+
+  <div class="banner-slot">
+    <div id="status" class="hidden" role="status" aria-live="polite"></div>
+    <div id="postActionBar" class="ok hidden"></div>
+  </div>
+
+  <main id="loginSection" class="login-shell">
+    <form id="loginForm" class="login-card">
+      <h1>Staff Sign-In</h1>
+      <p id="loginNotice" class="muted">Sign in to open billing and table service.</p>
+      <label class="login-field">
+        <span>Email or phone</span>
+        <input id="loginEmail" type="text" autocomplete="username" placeholder="owner@demo.local" required>
       </label>
-      <button id="refreshAllBtn">Refresh</button>
-      <button id="logoutBtn">Log out</button>
-      <span class="muted">Keys: Alt+F Floor · Alt+O Order · Alt+K Code · Alt+S Send</span>
-    </section>
+      <label class="login-field">
+        <span>Password</span>
+        <input id="loginPass" type="password" autocomplete="current-password" required>
+      </label>
+      <button id="loginBtn" type="submit" class="primary big">Sign In</button>
+    </form>
+  </main>
 
-    <section class="counter-layout">
-      <!-- LEFT PANE: Floor Plan OR Fast Item Entry -->
-      <div>
-        <div class="tab-bar">
-          <button id="tabFloorBtn" class="active">Floor</button>
-          <button id="tabOrderBtn">Order</button>
-          <button id="walkInTargetBtn">New Walk-in</button>
-        </div>
-
-        <div id="floorPane" class="card">
-          <div class="muted">Free · Running · Bill printed · Paid — pick a table to view or open its bill.</div>
-          <div id="tableAreasBox"></div>
-        </div>
-
-        <div id="orderPane" class="card hidden">
-          <div class="quick-bar">
-            <input id="quickSearchInput" placeholder="Short code (e.g. 101 or 2*FW1) or search name — Enter to add">
-            <button id="quickAddBtn" class="primary">Add</button>
+  <div id="appSection" class="pos-app hidden">
+    <div class="pos-workspace">
+      <!-- LEFT / CENTRE MAIN AREA -->
+      <div class="pos-main">
+        <!-- FLOOR VIEW -->
+        <section id="floorPane" class="pos-main" aria-label="Floor plan">
+          <div class="floor-legend">
+            <div class="row">
+              <span class="badge free">Free</span>
+              <span class="badge running">Running</span>
+              <span class="badge bill_printed">Bill printed</span>
+              <span class="badge paid">Paid</span>
+              <span class="badge unpaid">Unpaid</span>
+            </div>
+            <button id="walkInTargetBtn" type="button" class="secondary">New Walk-in Order</button>
           </div>
-          <div id="filterPills" class="pill-row"></div>
-          <div id="menuBox" class="grid"></div>
-          <div id="modifierPicker" class="card hidden"></div>
-        </div>
+          <div id="tableAreasBox" class="floor-scroll"></div>
+        </section>
+
+        <!-- ORDER VIEW: Category Column + Centre Item Grid -->
+        <section id="orderPane" class="order-shell hidden" aria-label="Order entry">
+          <aside class="cat-col" aria-label="Menu categories">
+            <div id="filterPills" class="stack-sm"></div>
+          </aside>
+          <div class="items-pane">
+            <div class="search-strip">
+              <input id="quickSearchInput" type="search" placeholder="Search item or enter short code (e.g. 101 or 2*FW1) — Enter to add" aria-label="Search item or enter short code">
+              <button id="quickAddBtn" type="button" class="primary">Add</button>
+            </div>
+            <div class="items-scroll">
+              <div id="menuBox" class="item-grid"></div>
+              <div id="modifierPicker" class="modifier-box hidden"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ACTIVE ORDERS QUEUE TAB -->
+        <section id="ordersPane" class="tab-pane-scroll hidden" aria-label="Active orders queue">
+          <div class="row-between">
+            <h2>Active Orders Queue</h2>
+            <span class="muted">Shortcut: Alt+Q</span>
+          </div>
+          <div id="ordersBox" class="orders-grid"></div>
+        </section>
+
+        <!-- DAY-END CLOSING TAB -->
+        <section id="dayEndPane" class="tab-pane-scroll hidden" aria-label="Day-end closing">
+          <div class="dayend-card">
+            <div class="row-between">
+              <h2>Day-End Closing</h2>
+              <span class="muted">Shortcut: Alt+D</span>
+            </div>
+            <div class="row">
+              <label class="row"><span>Business date</span><input id="dayEndDate" type="date"></label>
+              <button id="previewDayEndBtn" type="button" class="secondary">Preview Totals</button>
+            </div>
+            <div id="dayEndPreviewBox" class="muted">Click Preview Totals to check expected cash, UPI, tax, and open items.</div>
+            <div class="grid-2">
+              <label class="login-field">
+                <span>Counted cash (Rs)</span>
+                <input id="countedCashRs" type="number" step="0.01" min="0" value="0">
+              </label>
+              <label class="login-field">
+                <span>Override reason (only if blocked)</span>
+                <input id="overrideReason" type="text" placeholder="Optional reason">
+              </label>
+            </div>
+            <div class="row">
+              <button id="closeDayEndBtn" type="button" class="primary big">Close Day-End</button>
+            </div>
+          </div>
+        </section>
       </div>
 
-      <!-- RIGHT PANE: Running Bill / Draft Ticket -->
-      <div class="card bill-sticky">
-        <div id="billHeader"></div>
-        <div id="billMeta" class="muted"></div>
-        <div id="sentItemsBox"></div>
-        <div id="draftSection">
-          <h3 id="draftHeading">Draft Items</h3>
-          <div id="cartBox" class="muted">No items added yet.</div>
-          <div id="cartTotal" class="muted"></div>
+      <!-- FIXED RIGHT BILL PANEL -->
+      <aside class="bill-panel" aria-label="Current bill">
+        <div id="billHeader" class="bill-header"></div>
+        <div class="bill-scroll">
+          <div id="sentItemsBox"></div>
+          <div id="draftSection">
+            <div class="bill-section-label">Draft items</div>
+            <div id="cartBox" class="muted">No unsent items.</div>
+          </div>
+          <div id="walkInInputs" class="walkin-fields">
+            <input id="walkPhone" type="tel" placeholder="Phone (optional)" aria-label="Customer phone">
+            <input id="walkName" type="text" placeholder="Name (optional)" aria-label="Customer name">
+          </div>
         </div>
-        <div id="walkInInputs" class="row">
-          <input id="walkPhone" placeholder="Phone (optional)">
-          <input id="walkName" placeholder="Name (optional)">
+        <div class="bill-footer">
+          <div id="billTotalsBox"></div>
+          <div id="billActionsBox" class="stack-sm"></div>
         </div>
-        <div id="billActionsBox"></div>
-      </div>
-    </section>
-
-    <section>
-      <h2>Active Orders Queue</h2>
-      <div id="ordersBox" class="muted">No orders yet.</div>
-    </section>
-
-    <section>
-      <details>
-        <summary><strong>Day-End Closing</strong></summary>
-        <div class="row">
-          <label>Business date: <input id="dayEndDate" type="date"></label>
-          <button id="previewDayEndBtn">Preview</button>
-        </div>
-        <div id="dayEndPreviewBox" class="muted">Click Preview to check day-end totals.</div>
-        <div class="row">
-          <label>Counted cash (Rs): <input id="countedCashRs" type="number" step="0.01" min="0" value="0"></label>
-          <label>Override reason: <input id="overrideReason" placeholder="Only if blocked"></label>
-          <button id="closeDayEndBtn" class="primary">Close Day-End</button>
-        </div>
-      </details>
-    </section>
+      </aside>
+    </div>
   </div>
 
   <script src="/test/common.js"></script>
