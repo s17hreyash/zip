@@ -1,6 +1,6 @@
 /* .ZIP Billing & Table Service Workspace.
- * Plain JS, strict CSP, textContent-only DOM builders, native <dialog> instead of window.prompt.
- * Preserves unsent draft carts across live SSE updates and 401 session expiry.
+ * Simplified flow: Tables (home) -> Order (categories | items | bill) -> Orders / Day-End (via header/Menu).
+ * Plain JS, strict CSP, textContent-only, native <dialog>, preserves drafts across SSE & 401.
  */
 (function () {
   const { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog } = window.ZipTest;
@@ -12,13 +12,14 @@
   let tablesCache = [];
   let ordersCache = [];
 
-  let activeTab = 'floor'; // 'floor' | 'order' | 'orders' | 'dayend'
+  let activeScreen = 'tables'; // 'tables' | 'order' | 'orders' | 'dayend'
   let activeCategory = 'ALL'; // 'ALL' | 'FAV' | categoryId
-  let selectedTarget = { kind: 'walkin' }; // { kind: 'walkin' } | { kind: 'table', tableId }
+  let selectedTarget = { kind: 'takeaway' }; // { kind: 'takeaway' } | { kind: 'table', tableId }
   let isAuthenticated = false;
+  let customerFieldsOpen = false;
 
-  // Per-target draft carts survive live refreshes AND 401 session expiry!
-  const draftCarts = new Map(); // key ('walkin' | tableId) -> { key, items: [...] }
+  // Per-target draft carts survive live refreshes AND 401 session expiry.
+  const draftCarts = new Map(); // 'takeaway' | tableId -> { key, items: [...] }
   const openOrderMoreIds = new Set();
   const openSessionMoreIds = new Set();
   const orderDrafts = new Map();
@@ -37,7 +38,7 @@
   };
 
   function targetKey() {
-    return selectedTarget.kind === 'table' ? selectedTarget.tableId : 'walkin';
+    return selectedTarget.kind === 'table' ? selectedTarget.tableId : 'takeaway';
   }
 
   function getDraft(key = targetKey()) {
@@ -88,10 +89,11 @@
 
   function showSessionExpiredLogin() {
     stopLiveStream();
+    if ($('menuDialog').open) $('menuDialog').close();
     isAuthenticated = false;
     $('appSection').classList.add('hidden');
-    $('viewTabs').classList.add('hidden');
-    $('topbarControls').classList.add('hidden');
+    $('headerNav').classList.add('hidden');
+    $('menuBtn').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -100,15 +102,24 @@
   }
 
   onUnauthorized(() => {
-    if (isAuthenticated) {
-      showSessionExpiredLogin();
-    }
+    if (isAuthenticated) showSessionExpiredLogin();
   });
 
   function openPrint(target, id, type) {
     const w = selectedWidth();
     const url = `/test/print?target=${encodeURIComponent(target)}&id=${encodeURIComponent(id)}&type=${encodeURIComponent(type)}&width=${w}&autoPrint=1`;
     window.open(url, '_blank', 'noopener,width=420,height=640');
+  }
+
+  function updateBannerSlot() {
+    const sHidden = $('status').classList.contains('hidden');
+    const pHidden = $('postActionBar').classList.contains('hidden');
+    $('bannerSlot').className = sHidden && pHidden ? 'banner-slot all-hidden' : 'banner-slot';
+  }
+
+  function notify(msg, kind) {
+    showStatus($('status'), msg, kind);
+    updateBannerSlot();
   }
 
   function showPostActionPrint(label, buttons) {
@@ -119,7 +130,15 @@
     for (const b of buttons) {
       bar.appendChild(el('button', { type: 'button', class: b.primary ? 'primary' : '', text: b.text, onclick: b.onclick }));
     }
-    bar.appendChild(el('button', { type: 'button', text: 'Dismiss', onclick: () => { bar.className = 'hidden'; } }));
+    bar.appendChild(el('button', {
+      type: 'button',
+      text: 'Dismiss',
+      onclick: () => {
+        bar.className = 'hidden';
+        updateBannerSlot();
+      },
+    }));
+    updateBannerSlot();
   }
 
   function parseRupeesToPaise(val) {
@@ -133,11 +152,7 @@
       showSessionExpiredLogin();
       return;
     }
-    if (e && e.status === 401 && !isAuthenticated) {
-      showStatus($('status'), e.message, 'err');
-      return;
-    }
-    showStatus($('status'), e.message, 'err');
+    notify(e.message, 'err');
     if (e && e.payload && e.payload.error && e.payload.error.code === 'BILL_CHANGED') {
       refreshLiveViews().catch(() => {});
     }
@@ -157,29 +172,110 @@
     };
   }
 
-  function setTab(tab) {
-    activeTab = tab;
-    const map = {
-      floor: { btn: $('tabFloorBtn'), pane: $('floorPane') },
-      order: { btn: $('tabOrderBtn'), pane: $('orderPane') },
-      orders: { btn: $('tabOrdersBtn'), pane: $('ordersPane') },
-      dayend: { btn: $('tabDayEndBtn'), pane: $('dayEndPane') },
-    };
-    for (const [key, entry] of Object.entries(map)) {
-      const isActive = key === tab;
-      entry.btn.className = isActive ? 'view-tab active' : 'view-tab';
-      entry.btn.setAttribute('aria-selected', String(isActive));
-      if (key === 'floor') {
-        entry.pane.className = isActive ? 'pos-main' : 'pos-main hidden';
-      } else if (key === 'order') {
-        entry.pane.className = isActive ? 'order-shell' : 'order-shell hidden';
-      } else {
-        entry.pane.className = isActive ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
+  // --- Screen Navigation ---
+  function showScreen(name) {
+    activeScreen = name;
+    $('tablesScreen').className = name === 'tables' ? 'tables-screen' : 'tables-screen hidden';
+    $('orderScreen').className = name === 'order' ? 'order-screen' : 'order-screen hidden';
+    $('ordersScreen').className = name === 'orders' ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
+    $('dayEndScreen').className = name === 'dayend' ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
+
+    $('navTablesBtn').className = name === 'tables' ? 'view-tab active' : 'view-tab';
+    $('navOrdersBtn').className = name === 'orders' ? 'view-tab active' : 'view-tab';
+
+    if (name === 'order') {
+      renderOrderScreen();
+      $('quickSearchInput').focus();
+    } else if (name === 'tables') {
+      renderTablesScreen();
+    }
+  }
+
+  // --- Native Take Payment Dialog (keeps bill footer strictly ONE big button!) ---
+  function openTakePaymentDialog(opts) {
+    const dialog = el('dialog', { class: 'pos-dialog', 'aria-label': 'Take payment' });
+    const errEl = el('div', { class: 'dialog-error hidden' });
+    const upiCb = el('input', { type: 'checkbox' });
+    const cashInput = el('input', {
+      type: 'number',
+      step: '1',
+      min: '0',
+      placeholder: 'Cash received (Rs)',
+      'aria-label': 'Cash received in rupees',
+    });
+    const changeOut = el('span', { class: 'hidden', text: '' });
+
+    function updateChange() {
+      const raw = cashInput.value.trim();
+      if (!raw) {
+        changeOut.className = 'hidden';
+        changeOut.textContent = '';
+        return;
+      }
+      const recvPaise = Math.round(Number(raw) * 100);
+      if (!Number.isFinite(recvPaise) || recvPaise < 0) {
+        changeOut.className = 'hidden';
+        return;
+      }
+      const diff = recvPaise - opts.amountPaise;
+      changeOut.className = diff >= 0 ? 'change-box' : 'change-box short';
+      changeOut.textContent = diff >= 0 ? `Change ${formatPaise(diff)}` : `Short ${formatPaise(-diff)}`;
+    }
+    cashInput.addEventListener('input', updateChange);
+
+    function close() {
+      if (dialog.open) dialog.close();
+      if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
+    }
+
+    const cashBtn = el('button', { type: 'button', class: 'primary big', text: `Pay Cash` });
+    const upiBtn = el('button', { type: 'button', class: 'secondary big', text: `Pay UPI` });
+
+    async function runPay(method) {
+      if (method === 'UPI' && !upiCb.checked) {
+        errEl.textContent = 'Tick "UPI money arrived" before recording UPI payment.';
+        errEl.className = 'dialog-error';
+        return;
+      }
+      cashBtn.disabled = true;
+      upiBtn.disabled = true;
+      errEl.className = 'dialog-error hidden';
+      try {
+        await opts.onPay(method);
+        close();
+      } catch (e) {
+        errEl.textContent = e.message;
+        errEl.className = 'dialog-error';
+        cashBtn.disabled = false;
+        upiBtn.disabled = false;
+        if (e && e.status === 401 && isAuthenticated) {
+          close();
+          showSessionExpiredLogin();
+        }
       }
     }
-    if (tab === 'order') {
-      $('quickSearchInput').focus();
-    }
+
+    cashBtn.addEventListener('click', () => runPay('CASH'));
+    upiBtn.addEventListener('click', () => runPay('UPI'));
+    dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
+
+    dialog.appendChild(el('div', { class: 'dialog-head' }, [
+      el('h2', { text: opts.title }),
+      el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close', text: '×', onclick: close }),
+    ]));
+    dialog.appendChild(el('div', { class: 'dialog-body' }, [
+      el('div', { class: 'pay-total-banner' }, [
+        el('span', { class: 'bill-total-label', text: opts.amountLabel || 'Amount due' }),
+        el('strong', { text: formatPaise(opts.amountPaise) }),
+      ]),
+      el('div', { class: 'cash-calc-row' }, [cashInput, changeOut]),
+      el('label', { class: 'check-label' }, [upiCb, el('span', { text: 'UPI money arrived' })]),
+      errEl,
+      el('div', { class: 'action-grid-2' }, [cashBtn, upiBtn]),
+    ]));
+    document.body.appendChild(dialog);
+    dialog.showModal();
+    cashInput.focus();
   }
 
   // --- Menu, Categories, Favourites & Keyboard Quick-Code Entry ---
@@ -344,7 +440,7 @@
     const exactName = available.find((i) => i.name.toLowerCase() === token.toLowerCase());
     const match = exactCode || exactName || (filteredMenuItems().length === 1 ? filteredMenuItems()[0] : null);
     if (!match) {
-      showStatus($('status'), `No unique item matched "${raw}".`, 'warn');
+      notify(`No unique item matched "${raw}".`, 'warn');
       return;
     }
     const hasMods = Array.isArray(match.modifierGroupIds) && match.modifierGroupIds.length > 0;
@@ -354,7 +450,7 @@
       openModifierPicker(match, qty);
     } else {
       addItemToDraft(match, [], '', qty);
-      showStatus($('status'), `Added ${qty}x ${match.name}.`, 'ok');
+      notify(`Added ${qty}x ${match.name}.`, 'ok');
     }
   }
 
@@ -376,7 +472,7 @@
     renderMenuGrid();
   }
 
-  // --- Cash Change Calculator helper ---
+  // --- Cash Change Calculator helper (used inside Orders tab) ---
   function buildCashChangeWidget(duePaise, draftObj) {
     const input = el('input', {
       type: 'number',
@@ -386,41 +482,28 @@
       'aria-label': 'Cash received in rupees',
       value: draftObj.cashReceived,
     });
-    const out = el('span', { class: 'muted hidden', text: '' });
+    const out = el('span', { class: 'hidden', text: '' });
     const update = () => {
       draftObj.cashReceived = input.value;
       const raw = input.value.trim();
-      if (!raw) {
-        out.className = 'hidden';
-        out.textContent = '';
-        return;
-      }
+      if (!raw) { out.className = 'hidden'; out.textContent = ''; return; }
       const recvPaise = Math.round(Number(raw) * 100);
-      if (!Number.isFinite(recvPaise) || recvPaise < 0) {
-        out.className = 'hidden';
-        out.textContent = '';
-        return;
-      }
+      if (!Number.isFinite(recvPaise) || recvPaise < 0) { out.className = 'hidden'; return; }
       const diff = recvPaise - duePaise;
-      if (diff >= 0) {
-        out.className = 'change-box';
-        out.textContent = `Change ${formatPaise(diff)}`;
-      } else {
-        out.className = 'change-box short';
-        out.textContent = `Short ${formatPaise(-diff)}`;
-      }
+      out.className = diff >= 0 ? 'change-box' : 'change-box short';
+      out.textContent = diff >= 0 ? `Change ${formatPaise(diff)}` : `Short ${formatPaise(-diff)}`;
     };
     input.addEventListener('input', update);
     update();
     return el('div', { class: 'cash-calc-row' }, [input, out]);
   }
 
-  // --- Floor Plan (grouped by area, large status tiles w/ text label, seated min, amount) ---
-  function renderFloorPane() {
+  // --- HOME: Tables Screen (NO bill panel here) ---
+  function renderTablesScreen() {
     const box = $('tableAreasBox');
     clear(box);
     if (tablesCache.length === 0) {
-      box.appendChild(el('div', { class: 'card muted', text: 'No tables configured yet. Add tables on the Setup page.' }));
+      box.appendChild(el('div', { class: 'card muted', text: 'No tables configured yet. Open Menu → Cafe Setup to add tables.' }));
       return;
     }
 
@@ -437,8 +520,7 @@
       ]);
       const grid = el('div', { class: 'table-grid' });
       for (const t of list) {
-        const isSelected = selectedTarget.kind === 'table' && selectedTarget.tableId === t.id;
-        const cls = `table-tile ${t.state.toLowerCase()}${isSelected ? ' selected' : ''}`;
+        const cls = `table-tile ${t.state.toLowerCase()}`;
         const statusText = STATE_LABELS[t.state] || t.state;
         const seatedText = t.seatedMinutes !== null && t.state !== 'FREE' ? `${t.seatedMinutes} min` : '—';
         const amtText = t.currentAmountPaise > 0 ? formatPaise(t.currentAmountPaise) : '';
@@ -446,11 +528,9 @@
         grid.appendChild(el('button', {
           type: 'button',
           class: cls,
-          'aria-pressed': String(isSelected),
           onclick: () => {
             selectedTarget = { kind: 'table', tableId: t.id };
-            renderFloorPane();
-            renderBillPane();
+            showScreen('order');
           },
         }, [
           el('div', { class: 'table-tile-head' }, [
@@ -463,7 +543,7 @@
           ]),
           t.unprintedKotItemCount > 0
             ? el('span', { class: 'badge accent', text: `${t.unprintedKotItemCount} new KOT` })
-            : el('span', { class: 'muted', text: t.state === 'FREE' ? 'Tap to open' : 'View bill' }),
+            : el('span', { class: 'muted', text: t.state === 'FREE' ? 'Tap to start order' : 'Tap to open bill' }),
         ]));
       }
       block.appendChild(grid);
@@ -471,19 +551,22 @@
     }
   }
 
-  // --- Right Pane: Fixed Bill Panel (pinned totals & actions at bottom) ---
-  $('walkPhone').addEventListener('input', () => resetDraftKey('walkin'));
-  $('walkName').addEventListener('input', () => resetDraftKey('walkin'));
+  // --- Takeaway Submit ---
+  $('walkPhone').addEventListener('input', () => resetDraftKey('takeaway'));
+  $('walkName').addEventListener('input', () => resetDraftKey('takeaway'));
   $('deviceSelect').addEventListener('change', () => resetDraftKey());
 
-  function clearWalkInDraft() {
-    draftCarts.set('walkin', { key: uuid(), items: [] });
+  function clearTakeawayDraft() {
+    draftCarts.set('takeaway', { key: uuid(), items: [] });
     $('walkPhone').value = '';
     $('walkName').value = '';
+    customerFieldsOpen = false;
+    $('walkInInputs').className = 'walkin-fields hidden';
+    $('toggleCustomerBtn').textContent = '+ Add customer';
   }
 
-  async function submitWalkIn(mode) {
-    const draft = getDraft('walkin');
+  async function submitTakeaway(mode) {
+    const draft = getDraft('takeaway');
     if (draft.items.length === 0) throw new Error('Add items before sending.');
     const order = await api('/api/v1/staff/orders', {
       method: 'POST',
@@ -501,9 +584,9 @@
       },
     });
     if (mode === 'KITCHEN') {
-      clearWalkInDraft();
-      showPostActionPrint(`Sent #${order.orderNumber} to kitchen.`, [
-        { text: `Print KOT (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('order', order.orderId, 'KOT') },
+      clearTakeawayDraft();
+      showPostActionPrint(`Takeaway #${order.orderNumber} sent to kitchen.`, [
+        { text: `Print Kitchen Ticket (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('order', order.orderId, 'KOT') },
       ]);
       await refreshLiveViews();
       return;
@@ -519,12 +602,12 @@
         expectedRemainingPaise: order.totalPaise,
       },
     });
-    clearWalkInDraft();
+    clearTakeawayDraft();
     showPostActionPrint(
       `Settled #${order.orderNumber}${settled.invoice ? ' (' + settled.invoice.invoiceNumber + ')' : ''}.`,
       [
         { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('order', order.orderId, 'RECEIPT') },
-        { text: `Print KOT (${selectedWidth()}mm)`, onclick: () => openPrint('order', order.orderId, 'KOT') },
+        { text: `Print Kitchen Ticket (${selectedWidth()}mm)`, onclick: () => openPrint('order', order.orderId, 'KOT') },
       ],
     );
     await refreshLiveViews();
@@ -548,23 +631,26 @@
     });
     draftCarts.set(table.id, { key: uuid(), items: [] });
     const sessionId = order.tableSessionId;
-    showPostActionPrint(`Round sent for ${table.tableLabel} (#${order.orderNumber}).`, [
-      { text: `Print New KOT (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', sessionId, 'KOT') },
+    showPostActionPrint(`Sent to kitchen for Table ${table.tableLabel} (#${order.orderNumber}).`, [
+      { text: `Print Kitchen Ticket (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', sessionId, 'KOT') },
       { text: 'Reprint last KOT', onclick: () => openPrint('session', sessionId, 'REPRINT_KOT') },
     ]);
     await refreshLiveViews();
   }
 
-  function renderDraftItems() {
+  // --- Bill Panel: Clearly Separated Sent vs Unsent Items ---
+  function renderDraftGroup() {
     const draft = getDraft();
-    const box = $('cartBox');
+    const box = $('draftItemsBox');
     clear(box);
-    if (draft.items.length === 0) {
-      box.className = 'muted';
-      box.textContent = 'No unsent items.';
-      return 0;
-    }
-    box.className = '';
+    if (draft.items.length === 0) return 0;
+
+    const grp = el('div', { class: 'bill-group unsent' }, [
+      el('div', { class: 'bill-section-head' }, [
+        el('span', { class: 'bill-section-label', text: 'Unsent items' }),
+        el('span', { class: 'badge accent', text: `${draft.items.reduce((s, c) => s + c.quantity, 0)}` }),
+      ]),
+    ]);
     let total = 0;
     for (let i = 0; i < draft.items.length; i++) {
       const c = draft.items[i];
@@ -574,7 +660,7 @@
       if (c.itemNote) subParts.push(`Note: ${c.itemNote}`);
       subParts.push(formatPaise(c.unitPaise * c.quantity));
 
-      box.appendChild(el('div', { class: 'bill-row' }, [
+      grp.appendChild(el('div', { class: 'bill-row' }, [
         el('div', {}, [
           el('div', { class: 'bill-row-name', text: c.name }),
           el('div', { class: 'bill-row-sub num', text: subParts.join(' · ') }),
@@ -605,25 +691,32 @@
         ]),
       ]));
     }
+    box.appendChild(grp);
     return total;
   }
 
-  function renderSentItemsForSession(session) {
+  function renderSentGroup(session) {
     const box = $('sentItemsBox');
     clear(box);
     if (!session || session.orderCount === 0) return;
 
     const canAdjust = !session.invoice;
-    box.appendChild(el('div', { class: 'bill-section-label', text: 'On this bill' }));
+    const grp = el('div', { class: 'bill-group sent' }, [
+      el('div', { class: 'bill-section-head' }, [
+        el('span', { class: 'bill-section-label', text: 'Sent to kitchen' }),
+        el('span', { class: 'badge', text: `${session.orderCount} round${session.orderCount === 1 ? '' : 's'}` }),
+      ]),
+    ]);
+
     for (const o of session.orders || []) {
       for (const it of o.items || []) {
         const activeQty = it.activeQuantity ?? it.quantity;
         const metaParts = [];
         if (it.removedQuantity > 0) metaParts.push(`${it.removedQuantity} cancelled`);
         if (it.kotPrintedAt === null && activeQty > 0) metaParts.push('new KOT');
-
         const isCancelled = activeQty === 0 || it.isCancelled;
-        box.appendChild(el('div', { class: 'bill-row' }, [
+
+        grp.appendChild(el('div', { class: 'bill-row' }, [
           el('div', {}, [
             el('div', {
               class: isCancelled ? 'cancelled-item' : 'bill-row-name',
@@ -659,11 +752,9 @@
                         method: 'POST',
                         body: { reduceByQuantity: res.quantity, reason: res.text },
                       });
-                      showStatus($('status'), `Adjusted ${it.name} (−${res.quantity}). Kitchen notified.`, 'ok');
+                      notify(`Adjusted ${it.name} (−${res.quantity}). Kitchen notified.`, 'ok');
                       await refreshLiveViews();
-                    } catch (e) {
-                      handleActionError(e);
-                    }
+                    } catch (e) { handleActionError(e); }
                   },
                 })
               : null,
@@ -671,12 +762,13 @@
         ]));
       }
     }
+    box.appendChild(grp);
   }
 
   function renderSessionMore(table, session, sDraft) {
     const freeTables = tablesCache.filter((t) => t.id !== table.id && t.state === 'FREE');
     const moveSel = el('select', { 'aria-label': 'Move bill to table' }, [
-      el('option', { value: '', text: freeTables.length ? 'Move to free table…' : 'No free tables' }),
+      el('option', { value: '', text: freeTables.length ? 'Move to table…' : 'No free tables' }),
       ...freeTables.map((ft) => el('option', { value: ft.id, text: `${ft.tableLabel} (${ft.area})` })),
     ]);
     moveSel.value = sDraft.moveTargetId;
@@ -710,10 +802,7 @@
             type: 'button',
             text: 'Move bill',
             onclick: async () => {
-              if (!moveSel.value) {
-                showStatus($('status'), 'Choose a free target table first.', 'warn');
-                return;
-              }
+              if (!moveSel.value) { notify('Choose a free target table first.', 'warn'); return; }
               const target = freeTables.find((ft) => ft.id === moveSel.value);
               const res = await openDialog({
                 title: `Move ${table.tableLabel} to ${target ? target.tableLabel : 'table'}`,
@@ -732,7 +821,7 @@
                 });
                 selectedTarget = { kind: 'table', tableId: moved.tableId };
                 sDraft.moveTargetId = '';
-                showStatus($('status'), `Moved bill from ${moved.fromTableLabel} to ${moved.tableLabel}.`, 'ok');
+                notify(`Moved bill from ${moved.fromTableLabel} to ${moved.tableLabel}.`, 'ok');
                 await refreshLiveViews();
               } catch (e) { handleActionError(e); }
             },
@@ -770,6 +859,12 @@
           }),
         ]) : null,
         el('div', { class: 'row' }, [
+          el('button', { type: 'button', text: 'Print Bill', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
+          session.lastKotPrintedAt ? el('button', {
+            type: 'button',
+            text: 'Reprint last KOT',
+            onclick: () => openPrint('session', session.id, 'REPRINT_KOT'),
+          }) : null,
           session.remainingPaise > 0 ? el('button', {
             type: 'button',
             text: 'Discount 10%',
@@ -823,15 +918,10 @@
             onclick: async () => {
               try {
                 const qr = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/upi-qr`);
-                showStatus($('status'), `UPI (${formatPaise(qr.amountPaise)}): ${qr.qrPayload}`, 'ok');
+                notify(`UPI (${formatPaise(qr.amountPaise)}): ${qr.qrPayload}`, 'ok');
               } catch (e) { handleActionError(e); }
             },
           }),
-          session.lastKotPrintedAt ? el('button', {
-            type: 'button',
-            text: 'Reprint last KOT',
-            onclick: () => openPrint('session', session.id, 'REPRINT_KOT'),
-          }) : null,
         ]),
       ]),
     ]);
@@ -850,104 +940,70 @@
       el('span', { class: 'bill-total-label', text: label }),
       el('span', { class: 'bill-total-amount', text: formatPaise(amountPaise) }),
     ]));
-    if (subText) {
-      box.appendChild(el('div', { class: 'bill-total-sub', text: subText }));
-    }
+    if (subText) box.appendChild(el('div', { class: 'bill-total-sub', text: subText }));
   }
 
   function renderBillPane() {
-    const header = $('billHeader');
     const actions = $('billActionsBox');
-    clear(header);
     clear(actions);
 
-    const draftSubtotal = renderDraftItems();
+    const draftSubtotal = renderDraftGroup();
 
-    // Case 1: Walk-in counter
-    if (selectedTarget.kind === 'walkin') {
-      header.appendChild(el('div', { class: 'bill-header-top' }, [
-        el('h2', { text: 'Walk-in Counter' }),
-        el('span', { class: 'badge accent', text: 'Counter' }),
-      ]));
-      header.appendChild(el('div', { class: 'muted', text: 'Select items from Order tab, then send or settle.' }));
+    // TAKEAWAY
+    if (selectedTarget.kind === 'takeaway') {
+      $('orderTargetTitle').textContent = 'Takeaway';
+      $('orderTargetBadge').className = 'badge accent';
+      $('orderTargetBadge').textContent = 'New';
+      $('orderTargetMeta').textContent = 'One tap adds items';
       clear($('sentItemsBox'));
-      $('walkInInputs').className = 'walkin-fields';
+      $('customerToggleWrap').className = 'customer-toggle-wrap';
+      $('walkInInputs').className = customerFieldsOpen ? 'walkin-fields' : 'walkin-fields hidden';
+      $('toggleCustomerBtn').textContent = customerFieldsOpen ? '− Hide customer' : '+ Add customer';
 
-      renderBillTotals('Draft subtotal', draftSubtotal, draftSubtotal > 0 ? 'Final tax calculated by server.' : 'Add items to start a bill.');
+      renderBillTotals('Total', draftSubtotal, draftSubtotal > 0 ? 'Est. subtotal — tax calculated by server.' : 'Tap items to add.');
 
       if (draftSubtotal > 0) {
-        const wDraft = getOrderDraft('__walkin__');
-        const upiCb = el('input', { type: 'checkbox' });
-        upiCb.checked = wDraft.upiArrived;
-        upiCb.addEventListener('change', () => { wDraft.upiArrived = upiCb.checked; });
-
-        const btnSend = el('button', { type: 'button', class: 'big primary', text: 'Send to kitchen' });
-        btnSend.addEventListener('click', withBusy(btnSend, () => submitWalkIn('KITCHEN')));
-
-        const btnCash = el('button', { type: 'button', class: 'big secondary', text: 'Settle Cash' });
-        btnCash.addEventListener('click', withBusy(btnCash, () => submitWalkIn('CASH')));
-
-        const btnUpi = el('button', { type: 'button', class: 'big', text: 'UPI received' });
-        btnUpi.addEventListener('click', withBusy(btnUpi, async () => {
-          if (!upiCb.checked) throw new Error('Tick "Money arrived" to confirm UPI.');
-          await submitWalkIn('UPI');
-        }));
-
-        actions.appendChild(buildCashChangeWidget(draftSubtotal, wDraft));
-        actions.appendChild(el('div', { class: 'action-grid-2' }, [btnSend, btnCash]));
-        actions.appendChild(el('div', { class: 'row' }, [
-          el('label', { class: 'check-label' }, [upiCb, el('span', { text: 'Money arrived' })]),
-          btnUpi,
-        ]));
-      } else {
+        const sendBtn = el('button', { type: 'button', class: 'big primary action-full', text: 'Send to Kitchen' });
+        sendBtn.addEventListener('click', withBusy(sendBtn, () => submitTakeaway('KITCHEN')));
+        actions.appendChild(sendBtn);
         actions.appendChild(el('button', {
           type: 'button',
-          class: 'primary big action-full',
-          text: 'Open Order Entry',
-          onclick: () => setTab('order'),
+          class: 'secondary action-full',
+          text: 'Take Payment',
+          onclick: () => openTakePaymentDialog({
+            title: 'Takeaway Payment',
+            amountLabel: 'Est. subtotal',
+            amountPaise: draftSubtotal,
+            onPay: (method) => submitTakeaway(method),
+          }),
         }));
       }
       return;
     }
 
-    // Case 2: Table service
-    $('walkInInputs').className = 'walkin-fields hidden';
+    // TABLE
+    $('customerToggleWrap').className = 'customer-toggle-wrap hidden';
     const table = tablesCache.find((t) => t.id === selectedTarget.tableId);
     if (!table) {
-      selectedTarget = { kind: 'walkin' };
-      renderBillPane();
+      showScreen('tables');
       return;
     }
 
-    header.appendChild(el('div', { class: 'bill-header-top' }, [
-      el('h2', { text: `Table ${table.tableLabel}` }),
-      el('span', { class: `badge ${table.state.toLowerCase()}`, text: STATE_LABELS[table.state] || table.state }),
-    ]));
-    header.appendChild(el('div', { class: 'row-between' }, [
-      el('span', {
-        class: 'muted num',
-        text: `${table.area}${table.seatedMinutes !== null && table.state !== 'FREE' ? ` · ${table.seatedMinutes} min seated` : ''}`,
-      }),
-      el('button', { type: 'button', text: 'Walk-in', onclick: () => { selectedTarget = { kind: 'walkin' }; renderFloorPane(); renderBillPane(); } }),
-    ]));
+    $('orderTargetTitle').textContent = `Table ${table.tableLabel}`;
+    $('orderTargetBadge').className = `badge ${table.state.toLowerCase()}`;
+    $('orderTargetBadge').textContent = STATE_LABELS[table.state] || table.state;
+    $('orderTargetMeta').textContent = `${table.area}${table.seatedMinutes !== null && table.state !== 'FREE' ? ` · ${table.seatedMinutes} min seated` : ''}`;
 
     const session = table.activeSession || (table.unpaidSessions && table.unpaidSessions[0]) || null;
-    renderSentItemsForSession(session);
+    renderSentGroup(session);
 
-    // State: FREE
+    // 1. FREE table
     if (table.state === 'FREE') {
-      renderBillTotals('Draft subtotal', draftSubtotal, draftSubtotal > 0 ? 'Send KOT to open this table.' : 'Table is free.');
+      renderBillTotals('Total', draftSubtotal, draftSubtotal > 0 ? 'Tap Send to Kitchen to open table.' : 'Tap items to open this table.');
       if (draftSubtotal > 0) {
-        const sendKot = el('button', { type: 'button', class: 'big primary action-full', text: 'Send KOT' });
-        sendKot.addEventListener('click', withBusy(sendKot, () => sendTableRound(table)));
-        actions.appendChild(sendKot);
-      } else {
-        actions.appendChild(el('button', {
-          type: 'button',
-          class: 'primary big action-full',
-          text: 'Add items to open table',
-          onclick: () => setTab('order'),
-        }));
+        const sendBtn = el('button', { type: 'button', class: 'big primary action-full', text: 'Send to Kitchen' });
+        sendBtn.addEventListener('click', withBusy(sendBtn, () => sendTableRound(table)));
+        actions.appendChild(sendBtn);
       }
       return;
     }
@@ -955,121 +1011,109 @@
     if (!session) return;
     const sDraft = getSessionDraft(session.id);
 
-    const subText = session.paidPaise > 0
-      ? `Total ${formatPaise(session.totalPaise)} · Paid ${formatPaise(session.paidPaise)}${draftSubtotal > 0 ? ` · +Draft ${formatPaise(draftSubtotal)}` : ''}`
-      : (draftSubtotal > 0 ? `+Draft ${formatPaise(draftSubtotal)} (unsent)` : `${session.orderCount} round${session.orderCount === 1 ? '' : 's'} on bill`);
-    renderBillTotals(
-      session.remainingPaise > 0 && session.paidPaise > 0 ? 'Remaining' : 'Total',
-      session.remainingPaise > 0 && session.paidPaise > 0 ? session.remainingPaise : session.totalPaise,
-      subText,
-    );
+    const isPartPaid = session.remainingPaise > 0 && session.paidPaise > 0;
+    const displayAmt = isPartPaid ? session.remainingPaise : session.totalPaise;
+    const subText = isPartPaid
+      ? `Total ${formatPaise(session.totalPaise)} · Paid ${formatPaise(session.paidPaise)}`
+      : (draftSubtotal > 0 ? `+${formatPaise(draftSubtotal)} unsent` : `${session.orderCount} round${session.orderCount === 1 ? '' : 's'} sent`);
+    renderBillTotals(isPartPaid ? 'Remaining' : 'Total', displayAmt, subText);
 
+    // Unsent items on an open table -> primary action is always "Send to Kitchen"
     if (draftSubtotal > 0 && session.closedAt === null) {
-      const addKotBtn = el('button', { type: 'button', class: 'big primary action-full', text: 'Add & Print New KOT' });
-      addKotBtn.addEventListener('click', withBusy(addKotBtn, () => sendTableRound(table)));
-      actions.appendChild(addKotBtn);
+      const sendBtn = el('button', { type: 'button', class: 'big primary action-full', text: 'Send to Kitchen' });
+      sendBtn.addEventListener('click', withBusy(sendBtn, () => sendTableRound(table)));
+      actions.appendChild(sendBtn);
+      actions.appendChild(renderSessionMore(table, session, sDraft));
+      return;
     }
 
-    // State: RUNNING or UNPAID (bill not yet printed)
+    // 2. RUNNING or UNPAID (bill not yet printed) -> primary action: "Print Bill"
     if (table.state === 'RUNNING' || table.state === 'UNPAID') {
-      const row = el('div', { class: table.unprintedKotItemCount > 0 ? 'action-grid-2' : '' });
-      if (table.unprintedKotItemCount > 0) {
-        row.appendChild(el('button', {
-          type: 'button',
-          class: draftSubtotal > 0 ? 'big secondary' : 'big primary',
-          text: `New KOT (${table.unprintedKotItemCount})`,
-          onclick: () => openPrint('session', session.id, 'KOT'),
-        }));
-      }
-      const printBillBtn = el('button', {
-        type: 'button',
-        class: draftSubtotal === 0 && table.unprintedKotItemCount === 0 ? 'big primary action-full' : 'big secondary',
-        text: 'Print Bill',
-      });
+      const printBillBtn = el('button', { type: 'button', class: 'big primary action-full', text: 'Print Bill' });
       printBillBtn.addEventListener('click', withBusy(printBillBtn, async () => {
         openPrint('session', session.id, 'RECEIPT');
         setTimeout(() => refreshLiveViews().catch(() => {}), 600);
       }));
-      row.appendChild(printBillBtn);
-      actions.appendChild(row);
+      actions.appendChild(printBillBtn);
+      if (table.unprintedKotItemCount > 0) {
+        actions.appendChild(el('button', {
+          type: 'button',
+          class: 'secondary action-full',
+          text: `Print Kitchen Ticket (${table.unprintedKotItemCount} new)`,
+          onclick: () => openPrint('session', session.id, 'KOT'),
+        }));
+      }
       actions.appendChild(renderSessionMore(table, session, sDraft));
       return;
     }
 
-    // State: BILL_PRINTED
+    // 3. BILL_PRINTED -> primary action: "Take Payment"
     if (table.state === 'BILL_PRINTED') {
-      const upiCb = el('input', { type: 'checkbox' });
-      upiCb.checked = sDraft.upiArrived;
-      upiCb.addEventListener('change', () => { sDraft.upiArrived = upiCb.checked; });
-
-      const cashKey = uuid();
-      const upiKey = uuid();
-      const cashBtn = el('button', { type: 'button', class: 'big primary', text: `Cash ${formatPaise(session.remainingPaise)}` });
-      cashBtn.addEventListener('click', withBusy(cashBtn, async () => {
-        const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
-          method: 'POST',
-          headers: { 'Idempotency-Key': cashKey },
-          body: {
-            method: 'CASH',
-            deviceId: $('deviceSelect').value || undefined,
-            expectedTotalPaise: session.totalPaise,
-            expectedRemainingPaise: session.remainingPaise,
+      const payKeyCash = uuid();
+      const payKeyUpi = uuid();
+      actions.appendChild(el('button', {
+        type: 'button',
+        class: 'big primary action-full',
+        text: 'Take Payment',
+        onclick: () => openTakePaymentDialog({
+          title: `Table ${table.tableLabel} Payment`,
+          amountLabel: isPartPaid ? 'Remaining balance' : 'Total bill',
+          amountPaise: session.remainingPaise,
+          onPay: async (method) => {
+            const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
+              method: 'POST',
+              headers: { 'Idempotency-Key': method === 'UPI' ? payKeyUpi : payKeyCash },
+              body: {
+                method,
+                upiConfirmed: method === 'UPI' ? true : undefined,
+                deviceId: $('deviceSelect').value || undefined,
+                expectedTotalPaise: session.totalPaise,
+                expectedRemainingPaise: session.remainingPaise,
+              },
+            });
+            showPostActionPrint(`Table ${table.tableLabel} paid${res.invoice ? ' (' + res.invoice.invoiceNumber + ')' : ''}.`, [
+              { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', session.id, 'RECEIPT') },
+            ]);
+            await refreshLiveViews();
           },
-        });
-        sDraft.cashReceived = '';
-        showPostActionPrint(`Table ${table.tableLabel} paid${res.invoice ? ' (' + res.invoice.invoiceNumber + ')' : ''}.`, [
-          { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', session.id, 'RECEIPT') },
-        ]);
-        await refreshLiveViews();
+        }),
       }));
-
-      const upiBtn = el('button', { type: 'button', class: 'big secondary', text: `UPI ${formatPaise(session.remainingPaise)}` });
-      upiBtn.addEventListener('click', withBusy(upiBtn, async () => {
-        if (!upiCb.checked) throw new Error('Tick "Money arrived" to confirm UPI.');
-        const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
-          method: 'POST',
-          headers: { 'Idempotency-Key': upiKey },
-          body: {
-            method: 'UPI',
-            upiConfirmed: true,
-            deviceId: $('deviceSelect').value || undefined,
-            expectedTotalPaise: session.totalPaise,
-            expectedRemainingPaise: session.remainingPaise,
-          },
-        });
-        sDraft.upiArrived = false;
-        showPostActionPrint(`Table ${table.tableLabel} paid (UPI)${res.invoice ? ' (' + res.invoice.invoiceNumber + ')' : ''}.`, [
-          { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', session.id, 'RECEIPT') },
-        ]);
-        await refreshLiveViews();
+      actions.appendChild(el('button', {
+        type: 'button',
+        class: 'secondary action-full',
+        text: 'Reprint Bill',
+        onclick: () => openPrint('session', session.id, 'RECEIPT'),
       }));
-
-      actions.appendChild(buildCashChangeWidget(session.remainingPaise, sDraft));
-      actions.appendChild(el('div', { class: 'action-grid-2' }, [cashBtn, upiBtn]));
-      actions.appendChild(el('div', { class: 'row-between' }, [
-        el('label', { class: 'check-label' }, [upiCb, el('span', { text: 'UPI arrived' })]),
-        el('button', { type: 'button', text: 'Reprint Bill', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
-      ]));
       actions.appendChild(renderSessionMore(table, session, sDraft));
       return;
     }
 
-    // State: PAID
+    // 4. PAID -> primary action: "Clear Table"
     if (table.state === 'PAID') {
-      const clearBtn = el('button', { type: 'button', class: 'big primary', text: 'Clear Table' });
+      const clearBtn = el('button', { type: 'button', class: 'big primary action-full', text: 'Clear Table' });
       clearBtn.addEventListener('click', withBusy(clearBtn, async () => {
         await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/close`, { method: 'POST' });
-        showStatus($('status'), `Table ${table.tableLabel} is now free.`, 'ok');
+        notify(`Table ${table.tableLabel} is now free.`, 'ok');
         await refreshLiveViews();
+        showScreen('tables');
       }));
-      actions.appendChild(el('div', { class: 'action-grid-2' }, [
-        clearBtn,
-        el('button', { type: 'button', class: 'big secondary', text: 'Reprint Receipt', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
-      ]));
+      actions.appendChild(clearBtn);
+      actions.appendChild(el('button', {
+        type: 'button',
+        class: 'secondary action-full',
+        text: 'Reprint Receipt',
+        onclick: () => openPrint('session', session.id, 'RECEIPT'),
+      }));
     }
   }
 
-  // --- Orders Queue Tab ---
+  function renderOrderScreen() {
+    renderFilterPills();
+    renderMenuGrid();
+    renderBillPane();
+  }
+
+  // --- Orders Queue Screen ---
   function renderOrderCard(o) {
     const draft = getOrderDraft(o.orderId);
     const primaryRow = el('div', { class: 'row' });
@@ -1254,7 +1298,7 @@
               } catch (e) { handleActionError(e); }
             },
           }),
-        ]) : isDineIn ? el('div', { class: 'muted', text: 'Dine-in order — settle from the Floor table bill.' }) : null,
+        ]) : isDineIn ? el('div', { class: 'muted', text: 'Dine-in order — open its table to settle.' }) : null,
       ]),
     ]);
     more.open = openOrderMoreIds.has(o.orderId);
@@ -1292,15 +1336,15 @@
   async function refreshTables() {
     const data = await api('/api/v1/staff/tables/overview');
     tablesCache = data.tables || [];
-    renderFloorPane();
-    renderBillPane();
+    renderTablesScreen();
+    if (activeScreen === 'order') renderBillPane();
   }
 
   async function refreshOrders() {
     const data = await api('/api/v1/staff/orders');
     ordersCache = data.orders || [];
     const activeCount = ordersCache.filter((o) => !['COMPLETED', 'CANCELLED', 'REJECTED', 'EXPIRED'].includes(o.orderStatus)).length;
-    $('ordersCountBadge').textContent = String(activeCount);
+    $('navOrdersBtn').textContent = `Orders (${activeCount})`;
     const box = $('ordersBox');
     clear(box);
     if (ordersCache.length === 0) {
@@ -1346,39 +1390,66 @@
     }
     stopLiveStream();
     sse = new EventSource(`/api/v1/staff/kitchen/stream?lastEventId=${encodeURIComponent(lastEventId)}`);
-    sse.addEventListener('order_status', () => {
-      scheduleLiveRefresh();
-    });
+    sse.addEventListener('order_status', () => scheduleLiveRefresh());
     sse.onerror = () => {};
   }
 
-  // Keyboard shortcuts (unchanged + Alt+Q Orders, Alt+D Day-End)
+  // --- Wire Header & Buttons ---
+  $('navTablesBtn').addEventListener('click', () => showScreen('tables'));
+  $('navOrdersBtn').addEventListener('click', () => showScreen('orders'));
+  $('backToTablesBtn').addEventListener('click', () => showScreen('tables'));
+  $('ordersBackBtn').addEventListener('click', () => showScreen('tables'));
+  $('dayEndBackBtn').addEventListener('click', () => showScreen('tables'));
+
+  $('newTakeawayBtn').addEventListener('click', () => {
+    selectedTarget = { kind: 'takeaway' };
+    showScreen('order');
+  });
+
+  $('toggleCustomerBtn').addEventListener('click', () => {
+    customerFieldsOpen = !customerFieldsOpen;
+    $('walkInInputs').className = customerFieldsOpen ? 'walkin-fields' : 'walkin-fields hidden';
+    $('toggleCustomerBtn').textContent = customerFieldsOpen ? '− Hide customer' : '+ Add customer';
+    if (customerFieldsOpen) $('walkPhone').focus();
+  });
+
+  $('menuBtn').addEventListener('click', () => $('menuDialog').showModal());
+  $('closeMenuBtn').addEventListener('click', () => $('menuDialog').close());
+  $('menuDialog').addEventListener('click', (e) => {
+    if (e.target === $('menuDialog')) $('menuDialog').close();
+  });
+  $('menuDayEndBtn').addEventListener('click', () => {
+    $('menuDialog').close();
+    showScreen('dayend');
+  });
+
+  // Keyboard shortcuts
   document.addEventListener('keydown', (e) => {
     if (!e.altKey || $('appSection').classList.contains('hidden')) return;
     if (document.querySelector('dialog[open]')) return;
     const k = e.key.toLowerCase();
-    if (k === 'f') {
+    if (k === 't' || k === 'f') {
       e.preventDefault();
-      setTab('floor');
-    } else if (k === 'o') {
-      e.preventDefault();
-      setTab('order');
+      showScreen('tables');
     } else if (k === 'q') {
       e.preventDefault();
-      setTab('orders');
+      showScreen('orders');
     } else if (k === 'd') {
       e.preventDefault();
-      setTab('dayend');
+      showScreen('dayend');
+    } else if (k === 'm') {
+      e.preventDefault();
+      $('menuDialog').showModal();
     } else if (k === 'k') {
       e.preventDefault();
-      setTab('order');
+      showScreen('order');
       $('quickSearchInput').focus();
-    } else if (k === 's') {
+    } else if (k === 's' && activeScreen === 'order') {
       e.preventDefault();
       const draft = getDraft();
       if (draft.items.length === 0) return;
-      if (selectedTarget.kind === 'walkin') {
-        submitWalkIn('KITCHEN').catch(handleActionError);
+      if (selectedTarget.kind === 'takeaway') {
+        submitTakeaway('KITCHEN').catch(handleActionError);
       } else {
         const tbl = tablesCache.find((t) => t.id === selectedTarget.tableId);
         if (tbl) sendTableRound(tbl).catch(handleActionError);
@@ -1386,23 +1457,12 @@
     }
   });
 
-  $('tabFloorBtn').addEventListener('click', () => setTab('floor'));
-  $('tabOrderBtn').addEventListener('click', () => setTab('order'));
-  $('tabOrdersBtn').addEventListener('click', () => setTab('orders'));
-  $('tabDayEndBtn').addEventListener('click', () => setTab('dayend'));
-  $('walkInTargetBtn').addEventListener('click', () => {
-    selectedTarget = { kind: 'walkin' };
-    setTab('order');
-    renderFloorPane();
-    renderBillPane();
-  });
-
   async function onAuthenticated(me) {
     isAuthenticated = true;
     $('loginSection').classList.add('hidden');
     $('appSection').classList.remove('hidden');
-    $('viewTabs').classList.remove('hidden');
-    $('topbarControls').classList.remove('hidden');
+    $('headerNav').classList.remove('hidden');
+    $('menuBtn').classList.remove('hidden');
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Sign in to open billing and table service.';
     $('staffWho').textContent = `${me.user.fullName} · ${me.role || 'STAFF'}`;
@@ -1410,7 +1470,8 @@
     currentCafeSlug = cafeData.cafe.slug;
     await refreshAll();
     await startLiveStream();
-    setTab(activeTab);
+    updateBannerSlot();
+    showScreen(activeScreen);
   }
 
   $('loginForm').addEventListener('submit', async (e) => {
@@ -1426,15 +1487,18 @@
       });
       const me = await api('/api/v1/auth/staff/me');
       await onAuthenticated(me);
-      showStatus($('status'), 'Signed in.', 'ok');
+      notify('Signed in.', 'ok');
     } catch (err) {
-      showStatus($('status'), err.message, 'err');
+      notify(err.message, 'err');
     } finally {
       btn.disabled = false;
     }
   });
 
-  $('refreshAllBtn').addEventListener('click', withBusy($('refreshAllBtn'), refreshAll));
+  $('refreshAllBtn').addEventListener('click', withBusy($('refreshAllBtn'), async () => {
+    await refreshAll();
+    $('menuDialog').close();
+  }));
 
   $('previewDayEndBtn').addEventListener('click', withBusy($('previewDayEndBtn'), async () => {
     const d = await api(`/api/v1/staff/day-end/${encodeURIComponent($('dayEndDate').value)}`);
@@ -1467,7 +1531,7 @@
         overrideReason: $('overrideReason').value.trim() || null,
       },
     });
-    showStatus($('status'), `Day-end closed. Cash variance: ${formatPaise(res.cashVariancePaise)}.`, 'ok');
+    notify(`Day-end closed. Cash variance: ${formatPaise(res.cashVariancePaise)}.`, 'ok');
   }));
 
   $('logoutBtn').addEventListener('click', async () => {
@@ -1477,5 +1541,6 @@
     location.reload();
   });
 
+  updateBannerSlot();
   api('/api/v1/auth/staff/me', { skipAuthHandler: true }).then(onAuthenticated).catch(() => {});
 })();
