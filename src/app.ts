@@ -12,6 +12,7 @@ import type { CustomerAuthConfig } from './modules/customers/customers.service.j
 import { registerKitchenRoutes } from './modules/kitchen/kitchen.routes.js';
 import { registerMenuRoutes } from './modules/menu/menu.routes.js';
 import { registerOrderRoutes } from './modules/orders/orders.routes.js';
+import { registerReportRoutes } from './modules/reports/reports.routes.js';
 import { registerTestScreenRoutes } from './modules/test-screens/test-screens.routes.js';
 import type { WhatsAppAdapter } from './modules/whatsapp/whatsapp.adapter.js';
 import { hashToken } from './shared/crypto.js';
@@ -257,6 +258,10 @@ export async function buildApp(deps: AppDependencies) {
       cookieSecure: deps.cookieSecure ?? false,
     });
     await registerBillingRoutes(app, {
+      prisma: deps.prisma,
+      cookieSecure: deps.cookieSecure ?? false,
+    });
+    await registerReportRoutes(app, {
       prisma: deps.prisma,
       cookieSecure: deps.cookieSecure ?? false,
     });

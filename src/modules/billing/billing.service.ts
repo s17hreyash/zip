@@ -39,7 +39,7 @@ function isUniqueConstraintError(err: unknown): boolean {
   return Boolean(err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002');
 }
 
-function parseBusinessDate(raw: string): Date {
+export function parseBusinessDate(raw: string): Date {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
     throw new AppError(400, 'VALIDATION_ERROR', 'businessDate must use YYYY-MM-DD format.');
   }
@@ -53,7 +53,7 @@ function parseBusinessDate(raw: string): Date {
 /**
  * Converts a local calendar YYYY-MM-DD in `timezone` into UTC [startUtc, endUtc) timestamps.
  */
-function getLocalDayUtcBounds(businessDateStr: string, timezone: string): { startUtc: Date; endUtc: Date } {
+export function getLocalDayUtcBounds(businessDateStr: string, timezone: string): { startUtc: Date; endUtc: Date } {
   const tzOffsetMs = (refUtc: Date): number => {
     const parts = new Intl.DateTimeFormat('en-US', {
       timeZone: timezone,
@@ -188,7 +188,7 @@ async function loadPaymentsAndRefundSum(
  * Single authoritative calculation for a table session's consolidated bill totals
  * (shared across discount, payments, waive, UPI QR, and consolidated invoice).
  */
-function computeTableSessionTotals(session: {
+export function computeTableSessionTotals(session: {
   discountType: DiscountType | null;
   discountValue: number | null;
   orders: Array<{

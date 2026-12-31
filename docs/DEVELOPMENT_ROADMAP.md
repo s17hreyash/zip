@@ -159,21 +159,17 @@ flowchart LR
 
 ### **Phase (a) — Card Payment, Owner Dashboard & Sales Report**
 
-#### **M7.7 — Card Payments & Day-End Method Split *(Planned)***
+#### **M7.7 — Card Payments & Day-End Method Split *(Built — `185518e`)***
 - **Depends on:** M7.6.
-- **Scope:** Add **`CARD`** to `PaymentMethod` enum (manual recording when guest pays on the cafe's card machine; optional last-4/approval reference; automatic EDC/gateway integration remains Stage 2). Update `settle`, split payments, refunds, receipts, and `day_end_closings` to track and split totals cleanly across **`Cash`**, **`UPI`**, and **`Card`**.
+- **Scope:** Added **`CARD`** to `PaymentMethod` enum (`0009_add_card_payment`: manual recording only with `"Card payment approved"` checkbox; **no card details requested, accepted, or stored**; automatic EDC/gateway integration remains Stage 2). Updated `settle`, `payments`, split payments, refunds, receipts, order views, and `day_end_closings` (`expected_card_paise`) to track and split totals cleanly across **`Cash`**, **`UPI`**, and **`Card`**.
 - **Runnable Acceptance Tests:**
-  - Record full `CARD` payment and split `CASH` + `UPI` + `CARD` payments on one order/table session; overpayment blocked (`409`).
-  - Day-end preview and closing show separate expected totals for `Cash`, `UPI`, and `Card`, and `expectedCashPaise` excludes `UPI` and `CARD`.
-  - Cross-cafe isolation (`404`) holds on all updated payment/day-end endpoints.
+  - `tests/m77.card-payment.test.ts`: confirms `400 CARD_CONFIRMATION_REQUIRED` without `cardConfirmed: true`, rejects card detail fields (`400`), tests full `CARD` settle (idempotent), table session split `CASH` + `UPI` + `CARD` (overpayment `409`), `CARD` refund & cap, receipts/order views, day-end `Cash` / `UPI` / `Card` split (`expectedCashPaise` excludes `CARD`), and cross-cafe isolation (`404`).
 
-#### **M7.8 — Owner Dashboard & Monthly Report *(Planned)***
-- **Depends on:** M7.7 *(expenses & net profit populated completely after Phase (b) M7.9)*.
-- **Scope:** Owner/Manager-only dashboard showing **today's sales**, **expenses**, **profit**, **hourly sales**, and **top items**, plus **Monthly Report** showing **best sellers**, **where money went** (category breakdown), and **profit** (gross sales minus refunds, discounts, expenses, and vendor payments/bills as configured). Strict integer-paise math and cafe isolation.
+#### **M7.8 — Owner Dashboard & Monthly Report *(Built — Expenses & Profit `"Not added yet"` until M7.9)***
+- **Depends on:** M7.7 *(expenses & profit populated after Phase (b) M7.9)*.
+- **Scope:** Owner/Manager-only APIs (`GET /api/v1/staff/reports/dashboard`, `GET /api/v1/staff/reports/monthly`) and mobile-friendly `/test/dashboard` page (strict CSP, `textContent` only, pure SVG bar charts — no chart libraries). Shows Today (sales, bills, average bill, tax, refunds, waived, Cash/UPI/Card split, 24h hourly sales chart, top items) and Monthly Report (month selector, daily sales chart, payment split, order-type split, best sellers). Uses cafe's `timezone` & `business_date`, exact `"Sales"` definition in [PRODUCT_REQUIREMENTS.md](PRODUCT_REQUIREMENTS.md) §8.1 matching Day-End to the paise, and shows **`"Not added yet"`** for expenses and profit (never `Rs 0`).
 - **Runnable Acceptance Tests:**
-  - Dashboard aggregates only non-voided completed/paid sales for the cafe's local business date, grouped accurately by local hour (including overnight hours).
-  - Top items and monthly best sellers exclude cancelled/removed quantities (`activeQuantity` only).
-  - `BARISTA_STAFF` / `CASHIER` / `KITCHEN` receive `403`; Cafe A Owner sees zero Cafe B data.
+  - `tests/m78.dashboard-reports.test.ts`: verifies Owner/Manager allowed & `BARISTA_STAFF` denied (`403`, even with override), dashboard & monthly totals match Day-End verbatim across split (`CASH`+`UPI`+`CARD`), discount, refund, waived, cancelled & unpaid cases, `sum(salesByHour) === salesPaise`, `sum(salesByDay) === month.salesPaise`, `sum(byOrderType) === month.salesPaise`, expenses/profit return `"Not added yet"` (`amountPaise: null`), and strict cross-cafe isolation.
 
 ### **Phase (b) — Expenses & Vendor Bills**
 

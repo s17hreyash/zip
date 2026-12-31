@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.ZIP — Owner Dashboard</title>
+  <link rel="stylesheet" href="/test/styles.css">
+</head>
+<body class="page-standard">
+  <header class="topbar">
+    <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
+    <nav class="topbar-nav" aria-label="Dashboard navigation">
+      <a class="nav-link" href="/test/counter">Billing</a>
+      <a class="nav-link active" href="/test/dashboard">Dashboard</a>
+    </nav>
+    <div class="topbar-spacer"></div>
+    <button id="logoutBtn" type="button" class="danger hidden">Log out</button>
+  </header>
+
+  <main id="loginSection" class="login-shell">
+    <form id="loginForm" class="login-card">
+      <h1>Dashboard Sign-In</h1>
+      <p id="loginNotice" class="muted">Owner and Manager only. Sign in to view sales reports.</p>
+      <label class="login-field">
+        <span>Email or phone</span>
+        <input id="loginEmail" type="text" autocomplete="username" placeholder="owner@demo.local" required>
+      </label>
+      <label class="login-field">
+        <span>Password</span>
+        <input id="loginPass" type="password" autocomplete="current-password" required>
+      </label>
+      <button id="loginBtn" type="submit" class="primary big">Sign In</button>
+      <div id="loginStatus" class="hidden" role="alert"></div>
+    </form>
+  </main>
+
+  <main id="appSection" class="page-container dash-container hidden">
+    <div id="statusBar" class="hidden" role="status" aria-live="polite"></div>
+
+    <div id="forbiddenCard" class="card stack-sm hidden">
+      <h1>Access Denied</h1>
+      <p class="muted">The Dashboard and monthly report are only available to Owners and Managers.</p>
+      <div><a class="menu-list-item dash-back-link" href="/test/counter">← Back to Billing</a></div>
+    </div>
+
+    <div id="dashContent" class="stack hidden">
+      <div class="dash-header">
+        <div>
+          <h1 id="dashCafeTitle">Owner Dashboard</h1>
+          <p id="dashSubtitle" class="muted"></p>
+        </div>
+        <div class="dash-view-switch" role="tablist" aria-label="Report period">
+          <button id="tabTodayBtn" type="button" class="view-tab active" role="tab" aria-selected="true">Today</button>
+          <button id="tabMonthBtn" type="button" class="view-tab" role="tab" aria-selected="false">Monthly</button>
+        </div>
+      </div>
+
+      <!-- TODAY PANEL -->
+      <section id="todayPanel" class="stack" aria-label="Today's sales dashboard">
+        <div class="card dash-toolbar">
+          <label class="dash-picker">
+            <span>Business date</span>
+            <input id="todayDateInput" type="date">
+          </label>
+          <button id="refreshTodayBtn" type="button" class="primary">Refresh</button>
+        </div>
+
+        <div id="todayKpis" class="dash-kpi-grid"></div>
+
+        <div class="card stack-sm">
+          <h2>Payment split (net of refunds)</h2>
+          <div id="todayPaymentSplit" class="stack-sm"></div>
+        </div>
+
+        <div class="card stack-sm">
+          <h2>Sales by hour</h2>
+          <div id="hourlyChartBox" class="chart-scroll"></div>
+        </div>
+
+        <div class="card stack-sm">
+          <h2>Top items</h2>
+          <div id="todayTopItems" class="stack-sm"></div>
+        </div>
+
+        <p class="muted dash-note">
+          Sales = completed bills after discounts (including tax). Refunds and waived amounts are shown separately; cancelled and open orders are excluded from sales. Payment split nets refunds per method to match Day-End.
+        </p>
+      </section>
+
+      <!-- MONTHLY PANEL -->
+      <section id="monthPanel" class="stack hidden" aria-label="Monthly sales report">
+        <div class="card dash-toolbar">
+          <label class="dash-picker">
+            <span>Month</span>
+            <input id="monthInput" type="month">
+          </label>
+          <button id="refreshMonthBtn" type="button" class="primary">Load Report</button>
+        </div>
+
+        <div id="monthKpis" class="dash-kpi-grid"></div>
+
+        <div class="card stack-sm">
+          <h2>Sales by day</h2>
+          <div id="dailyChartBox" class="chart-scroll"></div>
+        </div>
+
+        <div class="dash-split-2">
+          <div class="card stack-sm">
+            <h2>Payment method split</h2>
+            <div id="monthPaymentSplit" class="stack-sm"></div>
+          </div>
+          <div class="card stack-sm">
+            <h2>Order type split</h2>
+            <div id="monthChannelSplit" class="stack-sm"></div>
+          </div>
+        </div>
+
+        <div class="card stack-sm">
+          <h2>Best sellers</h2>
+          <div id="monthBestSellers" class="stack-sm"></div>
+        </div>
+
+        <p class="muted dash-note">
+          Sales = completed bills after discounts (including tax). Expenses and profit are not built yet and are marked "Not added yet".
+        </p>
+      </section>
+    </div>
+  </main>
+
+  <script src="/test/common.js"></script>
+  <script src="/test/dashboard.js"></script>
+</body>
+</html>
