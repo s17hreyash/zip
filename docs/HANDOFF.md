@@ -135,6 +135,7 @@ Act as senior startup CTO, software architect and product designer.
 
 ## 14. Current status
 
+*(Historical baseline — see §16 for current status as of 2026-12-31.)*
 No backend implementation is approved yet. The current task is to establish product and backend architecture before writing code. Deliverables: README.md and, in docs/, PRODUCT_REQUIREMENTS.md, SYSTEM_ARCHITECTURE.md, DATABASE_SCHEMA.md, API_SPECIFICATION.md, SECURITY.md, DEVELOPMENT_ROADMAP.md. The founder approves these before the first backend milestone.
 
 **Guiding principle: Build the engine first. Make it beautiful afterwards.**
@@ -150,3 +151,35 @@ Where these differ from earlier sections, these apply.
 5. Arrival is a five-minute window. Live location is optional and only while the page is open. "I've arrived" button. No reliance on background GPS.
 6. Counter billing and kitchen ticket printing work offline on the billing device and sync without duplicates. Offline bills use the last synced menu and price version; the server checks on sync and flags mismatches. Online ordering pauses while the cafe is offline.
 7. Plain test screens are built after ordering, pre-arrival and kitchen backend work.
+
+## 16. Founder-approved decisions added on 2026-12-31
+
+Where these differ from earlier sections (including §14 and §15), these apply.
+
+### Complete Cafe Solution Scope
+`.ZIP` is a **complete cafe solution**. Keep **everything already planned** — including full Petpooja parity, pre-arrival ordering, direct & staged aggregator delivery, **WhatsApp `"Hi"` menu link** and **table QR** ordering, offline billing, printing, and the **Customer Insights dashboard**. Nothing is removed or downgraded.
+
+### Additional Required Capabilities
+1. **Owner dashboard:** today's sales, expenses, profit, hourly sales, and top items.
+2. **Waiter phone ordering** that goes straight to the kitchen screen.
+3. **Card payments** alongside Cash and UPI *(manual recording first; automatic EDC/gateway integration remains Stage 2)*, with **day-end closing split by method** (`Cash`, `UPI`, `Card`).
+4. **Live stock** with low-stock warnings.
+5. **Expenses** with categories.
+6. **Vendor bills**, showing **paid** and **pending** amounts.
+7. **Staff attendance, shifts, and salary.**
+8. **Monthly report:** best sellers, where money went, and profit.
+9. **Separate logins for Owner, Manager, Cashier, and Kitchen** — while keeping existing `OWNER`, `MANAGER`, and `BARISTA_STAFF` roles working.
+
+### Proposed Build Sequence (2026-12-31)
+- **Already implemented in code (as of commit `add90c6`):** M0–M7.6 + manual-testing fixes (`DINE_IN` channel, physical-only staff devices, auth/RBAC/audit, cafes/UPI/hours/tables/devices/printers/menu versioning, mock WhatsApp OTP & consent, orders/60s ACK/state machine, pre-arrival & kitchen SSE, Cash/UPI payments/splits/discounts/waive/refunds/16-char invoices/day-end close, browser print 58mm/80mm, local POS test screens, pre-bill item void/reduce, incremental KOTs & duplicate reprint, move bill).
+- **Phase (a):** Card payment (`CARD`) + day-end split by method, Owner dashboard, and monthly sales/profit report *(expenses/profit complete once Phase (b) lands)*.
+- **Phase (b):** Expenses with categories and vendor bills (paid & pending).
+- **Phase (c):** Offline billing, PIN unlock & sync (M8), swappable ESC/POS printing & hardware certification (M9), GST accountant confirmation (`OQ-06`), hosting & backups, and real WhatsApp BSP integration including the **`"Hi"` menu link** flow (M11).
+- **Phase (d):** Live stock with low-stock warnings, staff attendance/shifts/salary, and additive separate logins for **Cashier** and **Kitchen** (keeping existing roles working).
+- **Then the rest of the plan:** Feedback (<15s) & DPDP erasure sweep (M10), waiter phone ordering, full Customer Insights infographic dashboard, and all remaining Stage 2–4 Petpooja parity modules.
+
+### Conflicts Flagged Against Earlier Sections
+- §14 still says *"No backend implementation is approved yet"* — **superseded** by implemented milestones M0–M7.6 (`add90c6`).
+- Card payment (`CARD`) moves ahead of Stage 2 payment-gateway work (manual recording in Phase (a); auto EDC/gateway remains Stage 2).
+- `DINE_IN` channel is implemented in code (`0008_add_dine_in_channel`) for staff-created table orders; `TABLE_QR` is strictly for customer QR orders.
+- Current local dev test screens use a temporary teal/grey POS palette for readability; §11 brand colours (`#FDF6E4`, `#3A241B`, `#A63A22`) remain the future visual branding reference.

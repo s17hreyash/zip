@@ -1,7 +1,7 @@
-# .ZIP — Development Roadmap (Stage 1 Milestones)
+# .ZIP — Development Roadmap (Complete Cafe Solution)
 
-> **Status:** Planning baseline (**documentation only — no code implemented yet**).
-> **Order rule:** Small milestones in strict **dependency order**, aligned with [HANDOFF.md](HANDOFF.md) §7 & §15.7 (**plain test screens are built right after ordering, pre-arrival, and kitchen backend work — Milestone M7**).
+> **Status (2026-12-31):** **M0–M7.6 + manual-testing fixes (`add90c6`) are built and passing 107 tests (18 files).** Phases **(a)–(d)**, **M10**, and **Stages 2–4** below are **planned (not built yet)**.
+> **Order rule:** Small milestones in strict **dependency order**, aligned with [HANDOFF.md](HANDOFF.md) §15 & §16 (**2026-12-31 founder decision: complete cafe solution — nothing removed or downgraded**).
 > **Verification rule:** No milestone is complete until **every acceptance test** listed for it passes against a real PostgreSQL test database (plus manual checks where noted).
 
 ---
@@ -28,12 +28,18 @@ flowchart LR
     M5 --> M7["M7: Plain Test Screens (D-07)"]
     M6 --> M7
     M7 --> M75["M7.5: Fast Counter Billing & Browser Print"]
-    M6 --> M8["M8: Offline Sync & PIN Unlock"]
-    M75 --> M8
-    M8 --> M9["M9: Printing Adapters & Cert"]
-    M8 --> M10["M10: Feedback, Erasure & Basic Reports"]
-    M9 --> M11["M11: Hardening & Trial Readiness"]
-    M10 --> M11
+    M75 --> M76["M7.6: Fast Table Service (Built)"]
+    M76 --> M77["Phase (a) — M7.7: Card Payment & Method Split"]
+    M77 --> M78["Phase (a) — M7.8: Owner Dashboard & Monthly Report"]
+    M78 --> M79["Phase (b) — M7.9: Expenses & Vendor Bills"]
+    M79 --> M8["Phase (c) — M8: Offline Sync & PIN Unlock"]
+    M8 --> M9["Phase (c) — M9: Printing Adapters & Cert"]
+    M9 --> M11["Phase (c) — M11: GST, Hosting & Real WhatsApp ('Hi' Bot)"]
+    M11 --> M12["Phase (d) — M12: Live Stock & Low-Stock Alerts"]
+    M12 --> M13["Phase (d) — M13: Staff Attendance, Shifts & Salary"]
+    M13 --> M14["Phase (d) — M14: Cashier & Kitchen Logins"]
+    M14 --> M10["M10: Feedback, Erasure & Customer Insights Base"]
+    M10 --> POST["Waiter Phone Ordering + Stages 2–4 Full Parity"]
 ```
 
 ---
@@ -135,19 +141,54 @@ flowchart LR
   - First print returns `isDuplicate: false` and `"TEST BILL - NOT A TAX INVOICE"`; reprint returns `isDuplicate: true` (`DUPLICATE`) and logs `print.*_reprinted` in `audit_logs`.
   - Table grid classifies tables accurately as `FREE`, `RUNNING`, and `UNPAID` with strict cafe isolation.
 
-### **M7.6 — Fast Table Service (Completed)**
+### **M7.6 — Fast Table Service (Built + Manual Fixes `add90c6`)**
 - **Depends on:** M7.5.
-- **Scope:** Table area grouping (`cafe_tables.area`), menu short codes & favourites (`menu_items.short_code` unique per cafe, `is_favourite`), incremental table KOT rounds (`POST /staff/tables/:tableId/orders`, `POST /staff/table-sessions/:sessionId/print-kot` printing **only new unprinted items** via `order_items.kot_printed_at`), pre-bill item removal/reduction (`POST /staff/orders/:orderId/items/:orderItemId/adjust` with `order.item_void` permission, mandatory reason, immutable `removed_quantity`, recalculated tax/totals, `audit_logs`, and kitchen SSE event), table lifecycle **`Free` → `Running` → `Bill printed` → `Paid`** (`table_sessions.bill_printed_at`, print bill before settling, cash received + live change calculation), move running bill to another free table (`POST /staff/table-sessions/:sessionId/move`, deadlock-free UUID lock order, occupied/cross-cafe guards), one billing workspace (Floor by area / Order with categories, favourites, search, short codes, `2*CODE` & keyboard shortcuts / sticky running bill with state-driven actions only), and remaining-balance fix on part-paid standalone orders (`paidPaise`, `waivedPaise`, `remainingPaise` + `expectedRemainingPaise`).
+- **Scope:** Table area grouping (`cafe_tables.area`), menu short codes & favourites (`menu_items.short_code` unique per cafe, `is_favourite`), incremental table KOT rounds (`POST /staff/tables/:tableId/orders` using **`DINE_IN`** channel while `TABLE_QR` stays customer-only, `POST /staff/table-sessions/:sessionId/print-kot` printing **only new unprinted items** via `order_items.kot_printed_at`, plus `reprint-last-kot` marked `DUPLICATE`), pre-bill item removal/reduction (`POST /staff/orders/:orderId/items/:orderItemId/adjust` with `order.item_void` permission, mandatory reason, immutable `removed_quantity`, recalculated tax/totals, `audit_logs`, and kitchen SSE event; active qty shown across kitchen/customer/staff views with `CANCELLED` marker), table lifecycle **`Free` → `Running` → `Bill printed` → `Paid`** (`table_sessions.bill_printed_at`, cleared whenever staff or customer QR items join a bill), move running bill to another free table (`POST /staff/table-sessions/:sessionId/move`), physical-only staff devices (`WB` blocked for staff orders, allowed for customer web orders), single-row billing header (`Tables` / `Orders (n)` / `Menu`), Tables home → 3-column Order screen, native `<dialog>` prompts, `401` session-expiry handling, plain wording, kitchen auto-heartbeat (`Online`/`Offline`), and remaining-balance fix on part-paid standalone orders.
 - **Runnable Acceptance Tests:**
   - `cafe_tables.area`, uppercase case-insensitive unique `short_code` (`409 DUPLICATE_SHORT_CODE`), and `is_favourite` appear in published menu & table overview.
-  - Opening a table and adding rounds 1 & 2 reuses the same running `table_session`; each `print-kot` prints **only new items** (`409 NO_NEW_ITEMS_FOR_KOT` when nothing new exists).
+  - Opening a table and adding rounds 1 & 2 reuses the same running `table_session`; each `print-kot` prints **only new items** (`409 NO_NEW_ITEMS_FOR_KOT` when nothing new exists); `reprint-last-kot` reprints only the latest batch marked `DUPLICATE`.
   - Pre-bill item reduction/removal denies `BARISTA_STAFF` (`403`), lets `MANAGER`/`OWNER` adjust with reason, updates totals & taxes using `activeQuantity`, logs `order.item_adjusted` & emits `ITEM_ADJUSTED` kitchen event, and is blocked (`409`) once invoiced.
   - Table state progresses cleanly: `FREE` → `RUNNING` → `BILL_PRINTED` (without paying) → `PAID` → `FREE` (after `Clear Table`).
   - Moving a running bill updates `table_sessions` + `orders`, emits `MOVED_TABLE` kitchen event, writes `audit_logs`, rejects occupied (`409`) & cross-cafe (`404`) targets.
   - Part-paid standalone orders expose `paidPaise`/`waivedPaise`/`remainingPaise` on staff orders; Cash/UPI buttons display remaining balance and stale `expectedRemainingPaise` returns `409 BILL_CHANGED`.
+  - Manual-testing regression suite (`tests/m76.manual-fixes.test.ts`): staff table orders store `DINE_IN`, customer QR orders store `TABLE_QR`, virtual `WB` device rejected for staff orders (`400 VIRTUAL_DEVICE_NOT_ALLOWED` / `422 NO_PHYSICAL_DEVICE`).
 
-### **M8 — Offline Counter Billing, PIN Unlock & Sync Reconciliation**
-- **Depends on:** M6, M7.
+---
+
+## 2B. Founder Sequence — Phases (a) to (d) *(2026-12-31 — Planned, NOT Built Yet)*
+
+### **Phase (a) — Card Payment, Owner Dashboard & Sales Report**
+
+#### **M7.7 — Card Payments & Day-End Method Split *(Planned)***
+- **Depends on:** M7.6.
+- **Scope:** Add **`CARD`** to `PaymentMethod` enum (manual recording when guest pays on the cafe's card machine; optional last-4/approval reference; automatic EDC/gateway integration remains Stage 2). Update `settle`, split payments, refunds, receipts, and `day_end_closings` to track and split totals cleanly across **`Cash`**, **`UPI`**, and **`Card`**.
+- **Runnable Acceptance Tests:**
+  - Record full `CARD` payment and split `CASH` + `UPI` + `CARD` payments on one order/table session; overpayment blocked (`409`).
+  - Day-end preview and closing show separate expected totals for `Cash`, `UPI`, and `Card`, and `expectedCashPaise` excludes `UPI` and `CARD`.
+  - Cross-cafe isolation (`404`) holds on all updated payment/day-end endpoints.
+
+#### **M7.8 — Owner Dashboard & Monthly Report *(Planned)***
+- **Depends on:** M7.7 *(expenses & net profit populated completely after Phase (b) M7.9)*.
+- **Scope:** Owner/Manager-only dashboard showing **today's sales**, **expenses**, **profit**, **hourly sales**, and **top items**, plus **Monthly Report** showing **best sellers**, **where money went** (category breakdown), and **profit** (gross sales minus refunds, discounts, expenses, and vendor payments/bills as configured). Strict integer-paise math and cafe isolation.
+- **Runnable Acceptance Tests:**
+  - Dashboard aggregates only non-voided completed/paid sales for the cafe's local business date, grouped accurately by local hour (including overnight hours).
+  - Top items and monthly best sellers exclude cancelled/removed quantities (`activeQuantity` only).
+  - `BARISTA_STAFF` / `CASHIER` / `KITCHEN` receive `403`; Cafe A Owner sees zero Cafe B data.
+
+### **Phase (b) — Expenses & Vendor Bills**
+
+#### **M7.9 — Expenses with Categories & Vendor Bills *(Planned)***
+- **Depends on:** M7.8.
+- **Scope:** `expense_categories`, `expenses` (amount in integer paise, category, payment method `Cash`/`UPI`/`Card`, date, note, audit log), `vendors`, and `vendor_bills` (bill total, **paid** amount, **pending** amount, partial payments, due date, category). Feeds directly into Owner Dashboard (today's expenses & profit) and Monthly Report ("where money went" & profit).
+- **Runnable Acceptance Tests:**
+  - Recording an expense updates today's Owner Dashboard expenses & profit and Monthly Report category breakdown immediately.
+  - Partial payment on a vendor bill accurately decreases pending balance (`pending = total - paid`); overpayment rejected (`409`).
+  - Unauthorized roles receive `403`; cross-cafe vendor/bill IDs return `404`.
+
+### **Phase (c) — Offline Billing, Printing, GST, Hosting & Real WhatsApp**
+
+#### **M8 — Offline Counter Billing, PIN Unlock & Sync Reconciliation *(Planned)***
+- **Depends on:** M6, M7.9.
 - **Scope:** Device offline PIN enrollment + `sync-auth` revocation + clock-tamper guard; PWA IndexedDB menu snapshot + outbox + per-device monotonic invoice series + `navigator.storage.persist()` + unsynced count badge + logout/`beforeunload` warnings; `POST /staff/offline-sync/bills` (idempotent, **never rejects unknown menu version**, creates `price_mismatch_flags`), Manager mismatch acknowledgement.
 - **Runnable Acceptance Tests:**
   - Disconnect network on POS: unlock with cached staff PIN; 5/10/15 wrong PINs trigger escalating lockout; winding device clock backward >5 min forces online login.
@@ -156,32 +197,58 @@ flowchart LR
   - Upload offline bill with `clientMenuVersionId = null` → bill **saved (`200`)** and flagged `UNKNOWN_MENU_VERSION`.
   - Revoking a staff member online while offline bills exist → reconnect removes PIN verifier AND flags offline bill `created_by_revoked_staff = true`.
 
-### **M9 — Swappable Printing Adapters & First Hardware Certification**
+#### **M9 — Swappable Printing Adapters & First Hardware Certification *(Planned)***
 - **Depends on:** M8.
 - **Scope:** `PrinterAdapter` interface + `MockPrinterAdapter` + `BrowserPrintFallback`, then **P0** (Windows + LAN `TCP:9100` & USB bridge) and **P1** (Android + LAN/Bluetooth bridge). Populate tested-hardware list in `SYSTEM_ARCHITECTURE.md` §8.3.
 - **Runnable Acceptance Tests:**
   - Unit tests assert exact ESC/POS ticket layout (58mm & 80mm) via `MockPrinterAdapter`.
   - Physical hardware smoke test (silent KOT, silent receipt, disconnect/reconnect, paper-jam error + Reprint) required before flipping `printers.support_status` from `UNTESTED_FALLBACK` to `CERTIFIED`.
 
-### **M10 — Feedback (<15s), DPDP Erasure Sweep & Core Stage 1 Reports**
-- **Depends on:** M8.
-- **Scope:** `POST /public/feedback`, receipt QR retroactive link (48h), full `data_erasure_requests` execution covering **every phone storage location** (`SECURITY.md` §5.2), Owner-only manual consented WhatsApp offer list (`BR-13`), Stage 1 reports (day-end/sales, top items, peak hours, unidentified order share, `Regular → New → Returning` segments with 60-min visit grouping & minimum data gates).
+#### **M11 — GST Confirmation, Hosting, Hardening & Real WhatsApp (`"Hi"` Menu Link) *(Planned)***
+- **Depends on:** M9.
+- **Scope:** CA confirms GST rules & 16-char invoice format (`OQ-06`); legal review of DPDP notices/contracts; production hosting provisioned (HTTPS + daily encrypted backups + **tested restore drill**); replace `MockWhatsAppAdapter` once real Meta BSP is approved & selected, including **customer-initiated WhatsApp `"Hi"` → instant mobile-web menu link reply** (complementing physical **table QR** codes); real-cafe dry run (2–3 days parallel).
+- **Runnable Acceptance Tests:**
+  - Restore a fresh staging DB from production backup and verify order/invoice/audit checksums match.
+  - Live WhatsApp OTP delivery + `"Hi"` auto-reply menu link test + failure fallback test (pointing customer to counter).
+  - Full security checklist walk-through in [SECURITY.md](SECURITY.md).
+
+### **Phase (d) — Live Stock, Staff HR & Extra Logins**
+
+#### **M12 — Live Stock with Low-Stock Warnings *(Planned)***
+- **Depends on:** M11 *(or M7.9 for backend foundation)*.
+- **Scope:** `stock_items` / ingredients (unit, current quantity, low-stock threshold, last updated), manual stock-in/out/wastage adjustments (audit logged), optional item-to-ingredient mapping foundation, and live **low-stock warning** list on Owner Dashboard & Setup *(full multi-stage recipes, auto-deduction, POs & marketplace vendor comparison follow in Stage 2–3)*.
+- **Runnable Acceptance Tests:**
+  - Stock adjustment changes live quantity atomically with audit log; dropping at or below threshold triggers low-stock warning immediately.
+  - Restocking above threshold clears warning; cross-cafe stock access returns `404`.
+
+#### **M13 — Staff Attendance, Shifts & Salary *(Planned)***
+- **Depends on:** M12.
+- **Scope:** Shift definitions, daily staff check-in/check-out attendance log, leave/absent tracking, monthly salary/wage calculation (fixed monthly or daily/shift rate, advances/deductions, net payable, paid/pending status), Owner/Manager access only *(biometric hardware & statutory PF/ESIC/PT filings remain Stage 3)*.
+- **Runnable Acceptance Tests:**
+  - Marking attendance computes total present/absent/half-day counts for a month and calculates net salary accurately in integer paise.
+  - Staff/Cashier/Kitchen roles cannot view other employees' salary data (`403`).
+
+#### **M14 — Separate Additive Logins for Cashier & Kitchen *(Planned)***
+- **Depends on:** M13.
+- **Scope:** Add **`CASHIER`** and **`KITCHEN`** to `StaffRole` enum alongside existing **`OWNER`**, **`MANAGER`**, and **`BARISTA_STAFF`** *(zero breaking changes — existing roles keep working identically)*. Scoped RBAC permissions: Cashier handles billing/payments/orders without P&L/expenses/vendor/salary/settings access; Kitchen handles live queue/Ready/auto-heartbeat without payments/billing/discounts/reports/staff access.
+- **Runnable Acceptance Tests:**
+  - Existing `OWNER`, `MANAGER`, and `BARISTA_STAFF` accounts continue logging in and passing all prior RBAC tests unchanged.
+  - `CASHIER` can create bills and record Cash/UPI/Card payments but gets `403` on expenses, vendor bills, Owner Dashboard, salary, and UPI settings.
+  - `KITCHEN` can view queue, mark `Ready`, and send device heartbeat but gets `403` on payments, invoices, discounts, waives, expenses, and reports.
+
+---
+
+## 3. Then the Rest of the Plan *(Nothing Dropped or Downgraded)*
+
+### **M10 — Feedback (<15s), DPDP Erasure Sweep & Core Customer Insights *(Planned)***
+- **Depends on:** M8 *(runs after Phase (d) or alongside post-trial polish)*.
+- **Scope:** `POST /public/feedback`, receipt QR retroactive link (48h), full `data_erasure_requests` execution covering **every phone storage location** (`SECURITY.md` §5.2), Owner-only manual consented WhatsApp offer list (`BR-13`), core customer insights reports (unidentified order share, peak hours, `Regular → New → Returning` segments with 60-min visit grouping & minimum data gates).
 - **Runnable Acceptance Tests:**
   - Completing erasure for a customer leaves **zero occurrences** of their phone number in `customers`, `whatsapp_otp_challenges`, `notification_outbox`, `orders`, `feedback`, and `audit_logs`, while GST `invoices` totals remain 100% unchanged.
   - Segment unit test: customer with 4 visits inside first 10 days = **`Regular`**; 1–3 visits starting in period = **`New`**; returning past customer = **`Returning`**; two orders 45 min apart = **1 visit**, 90 min apart = **2 visits**.
   - Unconsented customer (`MARKETING_OPT_IN = false` or withdrawn) **never** appears in `/staff/customers/consented-offers`.
 
-### **M11 — Hardening, Real WhatsApp Selection & First Cafe Trial Readiness**
-- **Depends on:** M9, M10.
-- **Scope:** Replace `MockWhatsAppAdapter` once real provider chosen & approved; CA confirms GST rules & 16-char invoice format (`OQ-06`); legal review of DPDP notices/contracts; hosting provisioned (HTTPS + daily encrypted backups + **tested restore drill**); real-cafe dry run (2–3 days parallel).
-- **Runnable Acceptance Tests:**
-  - Restore a fresh staging DB from production backup and verify order/invoice/audit checksums match.
-  - Live WhatsApp OTP delivery test + failure fallback test (pointing customer to counter).
-  - Full security checklist walk-through in [SECURITY.md](SECURITY.md).
-
----
-
-## 3. Post-Stage 1 Horizon *(Stages 2–4 — See [FEATURE_PARITY.md](FEATURE_PARITY.md))*
-- **Stage 2:** Multi-station KDS, token display TV, captain ordering, inventory/recipes/auto-deduction/POs/suppliers, CRM tags, loyalty & virtual wallet *(pending RBI PPI legal check)*, SMS/WhatsApp marketing *(DLT/Meta gated)*, payment gateway & soundbox integrations, full Customer Insights infographic dashboard.
-- **Stage 3:** Reservations, waiter calling, kiosk, branded cafe website expansion, central kitchen, multi-outlet Head Office, Tally/accounting sync, e-invoice/e-way bills, GSTR exports, CSV order reconciliation, dynamic reports, payroll/attendance, task checklists, AI suggestions (zero PII to LLMs).
+### **Stages 2–4 — Full Petpooja Parity & Differentiators *(See [FEATURE_PARITY.md](FEATURE_PARITY.md))***
+- **Stage 2:** **Waiter phone ordering** (table-side ordering straight to the kitchen screen), multi-station KDS, token display TV, full recipes/multi-stage prep/auto-deduction/POs/supplier logs, CRM tags, loyalty & virtual wallet *(pending RBI PPI legal check)*, SMS/WhatsApp marketing *(DLT/Meta gated)*, integrated payment gateway/EDC & UPI Soundbox integrations, **full Customer Insights infographic dashboard**.
+- **Stage 3:** Reservations, waiter calling, kiosk, branded cafe website expansion, central kitchen, multi-outlet Head Office, Tally/Zoho accounting sync, e-invoice/e-way bills, GSTR exports, CSV order reconciliation, dynamic reports, biometric payroll/PF/ESIC/PT compliance, task/SOP checklists, AI suggestions (zero PII to LLMs).
 - **Stage 4 (partner-approval gated):** Swiggy, Zomato, ONDC, dining reservation platforms, courier/fleet partners.
