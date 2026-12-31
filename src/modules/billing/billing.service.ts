@@ -586,6 +586,7 @@ export interface RecordPaymentInput {
   amountPaise: number;
   status?: 'PAID' | 'PENDING_VERIFICATION' | undefined;
   upiReference?: string | undefined;
+  cardConfirmed?: boolean | undefined;
 }
 
 export async function recordOrderPayment(
@@ -597,6 +598,7 @@ export async function recordOrderPayment(
   if (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0) {
     throw new AppError(400, 'VALIDATION_ERROR', 'amountPaise must be a positive integer.');
   }
+  assertCardConfirmed(input.method, input.cardConfirmed);
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -775,6 +777,7 @@ export async function recordTableSessionPayment(
   if (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0) {
     throw new AppError(400, 'VALIDATION_ERROR', 'amountPaise must be a positive integer.');
   }
+  assertCardConfirmed(input.method, input.cardConfirmed);
 
   return prisma.$transaction(async (tx) => {
     const session = await lockTableSession(tx, auth.activeCafeId, sessionId);
@@ -1821,16 +1824,23 @@ async function computeDayEndFigures(
   const upiPaid = paidPayments
     .filter((p) => p.method === 'UPI')
     .reduce((sum, p) => sum + p.amountPaise, 0);
+  const cardPaid = paidPayments
+    .filter((p) => p.method === 'CARD')
+    .reduce((sum, p) => sum + p.amountPaise, 0);
   const cashRefunded = refunds
     .filter((r) => r.method === 'CASH')
     .reduce((sum, r) => sum + r.amountPaise, 0);
   const upiRefunded = refunds
     .filter((r) => r.method === 'UPI')
     .reduce((sum, r) => sum + r.amountPaise, 0);
+  const cardRefunded = refunds
+    .filter((r) => r.method === 'CARD')
+    .reduce((sum, r) => sum + r.amountPaise, 0);
 
   const expectedCashPaise = cashPaid - cashRefunded;
   const expectedUpiPaise = upiPaid - upiRefunded;
-  const totalRefundsPaise = cashRefunded + upiRefunded;
+  const expectedCardPaise = cardPaid - cardRefunded;
+  const totalRefundsPaise = cashRefunded + upiRefunded + cardRefunded;
   const totalWaivedPaise = waivedPayments.reduce((sum, p) => sum + p.amountPaise, 0);
   const standaloneCompleted = completedOrders.filter((o) => o.tableSessionId === null);
   let totalSalesPaise = standaloneCompleted.reduce((sum, o) => sum + BigInt(o.totalPaise), 0n);
@@ -1882,6 +1892,7 @@ async function computeDayEndFigures(
     countedCashPaise: existingClosing?.countedCashPaise ?? null,
     cashVariancePaise: existingClosing?.cashVariancePaise ?? null,
     expectedUpiPaise,
+    expectedCardPaise,
     totalSalesPaise: totalSalesPaise.toString(),
     totalTaxPaise: totalTaxPaise.toString(),
     totalSalesPaiseBigInt: totalSalesPaise,
@@ -1993,6 +2004,7 @@ export async function closeDayEnd(
         countedCashPaise: input.countedCashPaise,
         cashVariancePaise,
         expectedUpiPaise: figures.expectedUpiPaise,
+        expectedCardPaise: figures.expectedCardPaise,
         totalSalesPaise: figures.totalSalesPaiseBigInt,
         totalTaxPaise: figures.totalTaxPaiseBigInt,
         totalRefundsPaise: figures.totalRefundsPaise,
@@ -2014,6 +2026,7 @@ export async function closeDayEnd(
         countedCashPaise: input.countedCashPaise,
         cashVariancePaise,
         expectedUpiPaise: figures.expectedUpiPaise,
+        expectedCardPaise: figures.expectedCardPaise,
         totalSalesPaise: figures.totalSalesPaiseBigInt,
         totalTaxPaise: figures.totalTaxPaiseBigInt,
         totalRefundsPaise: figures.totalRefundsPaise,
@@ -2042,6 +2055,8 @@ export async function closeDayEnd(
         expectedCashPaise: saved.expectedCashPaise,
         countedCashPaise: saved.countedCashPaise,
         cashVariancePaise: saved.cashVariancePaise,
+        expectedUpiPaise: saved.expectedUpiPaise,
+        expectedCardPaise: saved.expectedCardPaise,
         unsyncedBillsReportedCount: saved.unsyncedBillsReportedCount,
         unacknowledgedMismatchCount: saved.unacknowledgedMismatchCount,
         unsettledSessionsCount: saved.unsettledSessionsCount,
@@ -2056,6 +2071,7 @@ export async function closeDayEnd(
       countedCashPaise: saved.countedCashPaise,
       cashVariancePaise: saved.cashVariancePaise,
       expectedUpiPaise: saved.expectedUpiPaise,
+      expectedCardPaise: saved.expectedCardPaise,
       totalSalesPaise: saved.totalSalesPaise.toString(),
       totalTaxPaise: saved.totalTaxPaise.toString(),
       totalRefundsPaise: saved.totalRefundsPaise,
@@ -2192,6 +2208,14 @@ export async function listTableSessions(
       paidPaise,
       waivedPaise,
       remainingPaise,
+      payments: s.payments.map((p) => ({
+        id: p.id,
+        method: p.method,
+        status: p.status,
+        amountPaise: p.amountPaise,
+        refundedPaise: p.refunds.reduce((sum, r) => sum + r.amountPaise, 0),
+        createdAt: p.createdAt.toISOString(),
+      })),
       unprintedKotItemCount,
       lastKotPrintedAt: lastKotPrintedAtMs !== null ? new Date(lastKotPrintedAtMs).toISOString() : null,
       orderCount: activeOrders.length,
@@ -2244,6 +2268,7 @@ export interface SettleTargetInput {
   idempotencyKey: string;
   method: PaymentMethod;
   upiConfirmed?: boolean | undefined;
+  cardConfirmed?: boolean | undefined;
   upiReference?: string | undefined;
   deviceId?: string | undefined;
   amountPaise?: number | undefined;
@@ -2277,6 +2302,16 @@ function assertUpiConfirmed(method: PaymentMethod, upiConfirmed?: boolean): void
   }
 }
 
+function assertCardConfirmed(method: PaymentMethod, cardConfirmed?: boolean): void {
+  if (method === 'CARD' && cardConfirmed !== true) {
+    throw new AppError(
+      400,
+      'CARD_CONFIRMATION_REQUIRED',
+      'Please confirm that the card payment was approved before saving.',
+    );
+  }
+}
+
 /**
  * Atomic one-tap settle for a standalone order:
  * 1) Records verified Cash / confirmed UPI payment (partial allowed for split pay).
@@ -2292,6 +2327,7 @@ export async function settleOrder(
   input: SettleTargetInput,
 ) {
   assertUpiConfirmed(input.method, input.upiConfirmed);
+  assertCardConfirmed(input.method, input.cardConfirmed);
   if (input.amountPaise !== undefined && (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0)) {
     throw new AppError(400, 'VALIDATION_ERROR', 'amountPaise must be a positive integer.');
   }
@@ -2547,6 +2583,7 @@ export async function settleTableSession(
   input: SettleTargetInput,
 ) {
   assertUpiConfirmed(input.method, input.upiConfirmed);
+  assertCardConfirmed(input.method, input.cardConfirmed);
   if (input.amountPaise !== undefined && (!Number.isInteger(input.amountPaise) || input.amountPaise <= 0)) {
     throw new AppError(400, 'VALIDATION_ERROR', 'amountPaise must be a positive integer.');
   }

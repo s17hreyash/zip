@@ -1,6 +1,6 @@
 /* Browser print view for 58mm/80mm receipts & KOT. Strictly textContent (no raw HTML). */
 (function () {
-  const { el, clear, formatPaise, api, channelLabel, paymentStatusLabel } = window.ZipTest;
+  const { el, clear, formatPaise, api, channelLabel, paymentStatusLabel, paymentMethodLabel } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
 
   const params = new URLSearchParams(window.location.search);
@@ -95,7 +95,7 @@
     if (d.payments && d.payments.length > 0) {
       root.appendChild(el('div', { class: 'print-line' }));
       for (const p of d.payments) {
-        root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: `${p.method} (${p.status})` }), el('span', { text: formatPaise(p.amountPaise) })]));
+        root.appendChild(el('div', { class: 'print-row' }, [el('span', { text: `${paymentMethodLabel(p.method)} (${paymentStatusLabel(p.status)})` }), el('span', { text: formatPaise(p.amountPaise) })]));
       }
     }
     if (d.customerNote) {

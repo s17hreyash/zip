@@ -37,7 +37,7 @@ const STAFF_ORDER_INCLUDE = {
   preArrivalDetail: true,
   table: { select: { tableLabel: true } },
   customer: { select: { displayName: true, phoneNormalized: true } },
-  payments: { select: { status: true, amountPaise: true } },
+  payments: { select: { method: true, status: true, amountPaise: true } },
 } as const;
 
 const PUBLIC_ORDER_INCLUDE = {
@@ -830,6 +830,11 @@ function serializeStaffOrder(order: StaffOrderRow, includeCustomerPhone: boolean
     paidPaise,
     waivedPaise,
     remainingPaise,
+    payments: order.payments.map((p) => ({
+      method: p.method,
+      status: p.status,
+      amountPaise: p.amountPaise,
+    })),
     tableLabel: order.table?.tableLabel ?? null,
     deliveryAddress: order.deliveryAddress,
     deliveryLandmark: order.deliveryLandmark,

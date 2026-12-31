@@ -47,10 +47,11 @@ const discountSchema = z
 
 const recordPaymentSchema = z
   .object({
-    method: z.enum(['CASH', 'UPI']),
+    method: z.enum(['CASH', 'UPI', 'CARD']),
     amountPaise: z.number().int().positive().max(100_000_000),
     status: z.enum(['PAID', 'PENDING_VERIFICATION']).optional(),
     upiReference: z.string().trim().max(64).optional(),
+    cardConfirmed: z.boolean().optional(),
   })
   .strict();
 
@@ -70,7 +71,7 @@ const waiveSchema = z
 const refundSchema = z
   .object({
     amountPaise: z.number().int().positive().max(100_000_000),
-    method: z.enum(['CASH', 'UPI']),
+    method: z.enum(['CASH', 'UPI', 'CARD']),
     reference: z.string().trim().max(64).optional(),
     reason: z.string().trim().min(1).max(300),
   })
@@ -376,8 +377,9 @@ export async function registerBillingRoutes(
       const params = z.object({ id: uuidSchema }).safeParse(req.params);
       const body = z
         .object({
-          method: z.enum(['CASH', 'UPI']),
+          method: z.enum(['CASH', 'UPI', 'CARD']),
           upiConfirmed: z.boolean().optional(),
+          cardConfirmed: z.boolean().optional(),
           upiReference: z.string().trim().max(64).optional(),
           deviceId: uuidSchema.optional(),
           amountPaise: z.number().int().positive().max(100_000_000).optional(),
@@ -405,8 +407,9 @@ export async function registerBillingRoutes(
       const params = z.object({ sessionId: uuidSchema }).safeParse(req.params);
       const body = z
         .object({
-          method: z.enum(['CASH', 'UPI']),
+          method: z.enum(['CASH', 'UPI', 'CARD']),
           upiConfirmed: z.boolean().optional(),
+          cardConfirmed: z.boolean().optional(),
           upiReference: z.string().trim().max(64).optional(),
           deviceId: uuidSchema.optional(),
           amountPaise: z.number().int().positive().max(100_000_000).optional(),

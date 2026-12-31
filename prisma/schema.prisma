@@ -126,6 +126,7 @@ enum PaymentStatus {
 enum PaymentMethod {
   CASH
   UPI
+  CARD
 
   @@map("payment_method")
 }
@@ -1087,6 +1088,7 @@ model DayEndClosing {
   countedCashPaise            Int?         @map("counted_cash_paise")
   cashVariancePaise           Int?         @map("cash_variance_paise")
   expectedUpiPaise            Int          @default(0) @map("expected_upi_paise")
+  expectedCardPaise           Int          @default(0) @map("expected_card_paise")
   totalSalesPaise             BigInt       @default(0) @map("total_sales_paise")
   totalTaxPaise               BigInt       @default(0) @map("total_tax_paise")
   totalRefundsPaise           Int          @default(0) @map("total_refunds_paise")

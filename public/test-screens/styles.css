@@ -957,6 +957,11 @@ button.link-btn:hover:not(:disabled) {
   grid-template-columns: 1fr 1fr;
   gap: 6px;
 }
+.action-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
 
 details.more-box {
   border-top: 1px solid var(--border);

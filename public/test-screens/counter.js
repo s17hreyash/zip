@@ -14,6 +14,8 @@
     channelLabel,
     orderStatusLabel,
     paymentStatusLabel,
+    paymentMethodLabel,
+    formatPaidMethodsSummary,
     formatStaffLabel,
     formatLocalTime,
     isSameLocalDay,
@@ -91,14 +93,31 @@
 
   function getOrderDraft(id) {
     if (!orderDrafts.has(id)) {
-      orderDrafts.set(id, { splitAmt: '', splitMethod: 'CASH', splitUpiConfirmed: false, upiArrived: false, cashReceived: '' });
+      orderDrafts.set(id, {
+        splitAmt: '',
+        splitMethod: 'CASH',
+        splitUpiConfirmed: false,
+        splitCardConfirmed: false,
+        upiArrived: false,
+        cardApproved: false,
+        cashReceived: '',
+      });
     }
     return orderDrafts.get(id);
   }
 
   function getSessionDraft(id) {
     if (!sessionDrafts.has(id)) {
-      sessionDrafts.set(id, { splitAmt: '', splitMethod: 'CASH', splitUpiConfirmed: false, upiArrived: false, cashReceived: '', moveTargetId: '' });
+      sessionDrafts.set(id, {
+        splitAmt: '',
+        splitMethod: 'CASH',
+        splitUpiConfirmed: false,
+        splitCardConfirmed: false,
+        upiArrived: false,
+        cardApproved: false,
+        cashReceived: '',
+        moveTargetId: '',
+      });
     }
     return sessionDrafts.get(id);
   }
@@ -290,6 +309,7 @@
     const dialog = el('dialog', { class: 'pos-dialog', 'aria-label': 'Take payment' });
     const errEl = el('div', { class: 'dialog-error hidden' });
     const upiCb = el('input', { type: 'checkbox' });
+    const cardCb = el('input', { type: 'checkbox' });
     const cashInput = el('input', {
       type: 'number',
       step: '1',
@@ -322,8 +342,9 @@
       if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
     }
 
-    const cashBtn = el('button', { type: 'button', class: 'primary big', text: `Pay Cash` });
-    const upiBtn = el('button', { type: 'button', class: 'secondary big', text: `Pay UPI` });
+    const cashBtn = el('button', { type: 'button', class: 'primary big', text: 'Pay Cash' });
+    const upiBtn = el('button', { type: 'button', class: 'secondary big', text: 'Pay UPI' });
+    const cardBtn = el('button', { type: 'button', class: 'secondary big', text: 'Pay Card' });
 
     async function runPay(method) {
       if (method === 'UPI' && !upiCb.checked) {
@@ -331,8 +352,14 @@
         errEl.className = 'dialog-error';
         return;
       }
+      if (method === 'CARD' && !cardCb.checked) {
+        errEl.textContent = 'Tick "Card payment approved" before saving card payment.';
+        errEl.className = 'dialog-error';
+        return;
+      }
       cashBtn.disabled = true;
       upiBtn.disabled = true;
+      cardBtn.disabled = true;
       errEl.className = 'dialog-error hidden';
       try {
         await opts.onPay(method);
@@ -342,6 +369,7 @@
         errEl.className = 'dialog-error';
         cashBtn.disabled = false;
         upiBtn.disabled = false;
+        cardBtn.disabled = false;
         if (e && e.status === 401 && isAuthenticated) {
           close();
           showSessionExpiredLogin();
@@ -351,6 +379,7 @@
 
     cashBtn.addEventListener('click', () => runPay('CASH'));
     upiBtn.addEventListener('click', () => runPay('UPI'));
+    cardBtn.addEventListener('click', () => runPay('CARD'));
     dialog.addEventListener('cancel', (e) => { e.preventDefault(); close(); });
 
     dialog.appendChild(el('div', { class: 'dialog-head' }, [
@@ -364,8 +393,9 @@
       ]),
       el('div', { class: 'cash-calc-row' }, [cashInput, changeOut]),
       el('label', { class: 'check-label' }, [upiCb, el('span', { text: 'UPI money arrived' })]),
+      el('label', { class: 'check-label' }, [cardCb, el('span', { text: 'Card payment approved' })]),
       errEl,
-      el('div', { class: 'action-grid-2' }, [cashBtn, upiBtn]),
+      el('div', { class: 'action-grid-3' }, [cashBtn, upiBtn, cardBtn]),
     ]));
     document.body.appendChild(dialog);
     dialog.showModal();
@@ -694,6 +724,7 @@
       body: {
         method: mode,
         upiConfirmed: mode === 'UPI' ? true : undefined,
+        cardConfirmed: mode === 'CARD' ? true : undefined,
         deviceId: $('deviceSelect').value || undefined,
         expectedTotalPaise: order.totalPaise,
         expectedRemainingPaise: order.totalPaise,
@@ -701,7 +732,7 @@
     });
     clearTakeawayDraft();
     showPostActionPrint(
-      `Settled #${order.orderNumber}${settled.invoice ? ' (' + settled.invoice.invoiceNumber + ')' : ''}.`,
+      `Settled #${order.orderNumber} (${paymentMethodLabel(mode)})${settled.invoice ? ' (' + settled.invoice.invoiceNumber + ')' : ''}.`,
       [
         { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('order', order.orderId, 'RECEIPT') },
         { text: `Print Kitchen Ticket (${selectedWidth()}mm)`, onclick: () => openPrint('order', order.orderId, 'KOT') },
@@ -876,6 +907,7 @@
     const splitMethod = el('select', { 'aria-label': 'Split payment method' }, [
       el('option', { value: 'CASH', text: 'Cash' }),
       el('option', { value: 'UPI', text: 'UPI' }),
+      el('option', { value: 'CARD', text: 'Card' }),
     ]);
     splitMethod.value = sDraft.splitMethod;
     const splitUpiCb = el('input', { type: 'checkbox' });
@@ -885,9 +917,17 @@
       splitUpiCb,
       el('span', { text: 'Money arrived' }),
     ]);
+    const splitCardCb = el('input', { type: 'checkbox' });
+    splitCardCb.checked = sDraft.splitCardConfirmed;
+    splitCardCb.addEventListener('change', () => { sDraft.splitCardConfirmed = splitCardCb.checked; });
+    const splitCardWrap = el('label', { class: splitMethod.value === 'CARD' ? 'check-label' : 'check-label hidden' }, [
+      splitCardCb,
+      el('span', { text: 'Card payment approved' }),
+    ]);
     splitMethod.addEventListener('change', () => {
       sDraft.splitMethod = splitMethod.value;
       splitUpiWrap.className = splitMethod.value === 'UPI' ? 'check-label' : 'check-label hidden';
+      splitCardWrap.className = splitMethod.value === 'CARD' ? 'check-label' : 'check-label hidden';
     });
 
     const more = el('details', { class: 'more-box' }, [
@@ -928,6 +968,7 @@
           splitMethod,
           splitAmt,
           splitUpiWrap,
+          splitCardWrap,
           el('button', {
             type: 'button',
             text: 'Split pay',
@@ -936,12 +977,16 @@
                 if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
                   throw new Error('Tick "Money arrived" to confirm UPI split payment.');
                 }
+                if (splitMethod.value === 'CARD' && !splitCardCb.checked) {
+                  throw new Error('Tick "Card payment approved" before saving card split payment.');
+                }
                 await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
                   method: 'POST',
                   headers: { 'Idempotency-Key': uuid() },
                   body: {
                     method: splitMethod.value,
                     upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
+                    cardConfirmed: splitMethod.value === 'CARD' ? true : undefined,
                     amountPaise: parseRupeesToPaise(splitAmt.value),
                     expectedTotalPaise: session.totalPaise,
                     expectedRemainingPaise: session.remainingPaise,
@@ -950,6 +995,7 @@
                 });
                 sDraft.splitAmt = '';
                 sDraft.splitUpiConfirmed = false;
+                sDraft.splitCardConfirmed = false;
                 await refreshLiveViews();
               } catch (e) { handleActionError(e); }
             },
@@ -1115,9 +1161,14 @@
 
     const isPartPaid = session.remainingPaise > 0 && session.paidPaise > 0;
     const displayAmt = isPartPaid ? session.remainingPaise : session.totalPaise;
+    const paidMethodsText = formatPaidMethodsSummary(session.payments);
     const subText = isPartPaid
-      ? `Total ${formatPaise(session.totalPaise)} · Paid ${formatPaise(session.paidPaise)}`
-      : (draftSubtotal > 0 ? `+${formatPaise(draftSubtotal)} unsent` : `${session.orderCount} round${session.orderCount === 1 ? '' : 's'} sent`);
+      ? `Total ${formatPaise(session.totalPaise)} · Paid ${formatPaise(session.paidPaise)}${paidMethodsText ? ` (${paidMethodsText})` : ''}`
+      : (draftSubtotal > 0
+          ? `+${formatPaise(draftSubtotal)} unsent`
+          : (paidMethodsText
+              ? `${session.orderCount} round${session.orderCount === 1 ? '' : 's'} · ${paidMethodsText}`
+              : `${session.orderCount} round${session.orderCount === 1 ? '' : 's'} sent`));
     renderBillTotals(isPartPaid ? 'Remaining' : 'Total', displayAmt, subText);
 
     // Unsent items on an open table -> primary action is always "Send to Kitchen"
@@ -1154,6 +1205,7 @@
     if (table.state === 'BILL_PRINTED') {
       const payKeyCash = uuid();
       const payKeyUpi = uuid();
+      const payKeyCard = uuid();
       actions.appendChild(el('button', {
         type: 'button',
         class: 'big primary action-full',
@@ -1165,16 +1217,17 @@
           onPay: async (method) => {
             const res = await api(`/api/v1/staff/table-sessions/${encodeURIComponent(session.id)}/settle`, {
               method: 'POST',
-              headers: { 'Idempotency-Key': method === 'UPI' ? payKeyUpi : payKeyCash },
+              headers: { 'Idempotency-Key': method === 'UPI' ? payKeyUpi : (method === 'CARD' ? payKeyCard : payKeyCash) },
               body: {
                 method,
                 upiConfirmed: method === 'UPI' ? true : undefined,
+                cardConfirmed: method === 'CARD' ? true : undefined,
                 deviceId: $('deviceSelect').value || undefined,
                 expectedTotalPaise: session.totalPaise,
                 expectedRemainingPaise: session.remainingPaise,
               },
             });
-            showPostActionPrint(`Table ${table.tableLabel} paid${res.invoice ? ' (' + res.invoice.invoiceNumber + ')' : ''}.`, [
+            showPostActionPrint(`Table ${table.tableLabel} paid (${paymentMethodLabel(method)})${res.invoice ? ' (' + res.invoice.invoiceNumber + ')' : ''}.`, [
               { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('session', session.id, 'RECEIPT') },
             ]);
             await refreshLiveViews();
@@ -1249,9 +1302,13 @@
     } else if (!isDineIn && isUnpaid && !isVoid && remainingPaise > 0) {
       const cashKey = uuid();
       const upiKey = uuid();
+      const cardKey = uuid();
       const upiCb = el('input', { type: 'checkbox' });
       upiCb.checked = draft.upiArrived;
       upiCb.addEventListener('change', () => { draft.upiArrived = upiCb.checked; });
+      const cardCb = el('input', { type: 'checkbox' });
+      cardCb.checked = draft.cardApproved;
+      cardCb.addEventListener('change', () => { draft.cardApproved = cardCb.checked; });
 
       addBig(`Cash ${formatPaise(remainingPaise)}`, 'primary', async () => {
         await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
@@ -1265,8 +1322,9 @@
           },
         });
         draft.upiArrived = false;
+        draft.cardApproved = false;
         draft.cashReceived = '';
-        showPostActionPrint(`Settled #${o.orderNumber}.`, [
+        showPostActionPrint(`Settled #${o.orderNumber} (Cash).`, [
           { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('order', o.orderId, 'RECEIPT') },
         ]);
         await refreshLiveViews();
@@ -1286,7 +1344,29 @@
           },
         });
         draft.upiArrived = false;
+        draft.cardApproved = false;
         showPostActionPrint(`Settled #${o.orderNumber} (UPI).`, [
+          { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('order', o.orderId, 'RECEIPT') },
+        ]);
+        await refreshLiveViews();
+      });
+      primaryRow.appendChild(el('label', { class: 'check-label' }, [cardCb, el('span', { text: 'Card payment approved' })]));
+      addBig(`Card ${formatPaise(remainingPaise)}`, 'secondary', async () => {
+        if (!cardCb.checked) throw new Error('Tick "Card payment approved" first.');
+        await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
+          method: 'POST',
+          headers: { 'Idempotency-Key': cardKey },
+          body: {
+            method: 'CARD',
+            cardConfirmed: true,
+            deviceId: $('deviceSelect').value || undefined,
+            expectedTotalPaise: o.totalPaise,
+            expectedRemainingPaise: remainingPaise,
+          },
+        });
+        draft.upiArrived = false;
+        draft.cardApproved = false;
+        showPostActionPrint(`Settled #${o.orderNumber} (Card).`, [
           { text: `Print Receipt (${selectedWidth()}mm)`, primary: true, onclick: () => openPrint('order', o.orderId, 'RECEIPT') },
         ]);
         await refreshLiveViews();
@@ -1303,6 +1383,7 @@
     const splitMethod = el('select', {}, [
       el('option', { value: 'CASH', text: 'Cash' }),
       el('option', { value: 'UPI', text: 'UPI' }),
+      el('option', { value: 'CARD', text: 'Card' }),
     ]);
     splitMethod.value = draft.splitMethod;
     const splitUpiCb = el('input', { type: 'checkbox' });
@@ -1312,9 +1393,17 @@
       splitUpiCb,
       el('span', { text: 'Money arrived' }),
     ]);
+    const splitCardCb = el('input', { type: 'checkbox' });
+    splitCardCb.checked = draft.splitCardConfirmed;
+    splitCardCb.addEventListener('change', () => { draft.splitCardConfirmed = splitCardCb.checked; });
+    const splitCardWrap = el('label', { class: splitMethod.value === 'CARD' ? 'check-label' : 'check-label hidden' }, [
+      splitCardCb,
+      el('span', { text: 'Card payment approved' }),
+    ]);
     splitMethod.addEventListener('change', () => {
       draft.splitMethod = splitMethod.value;
       splitUpiWrap.className = splitMethod.value === 'UPI' ? 'check-label' : 'check-label hidden';
+      splitCardWrap.className = splitMethod.value === 'CARD' ? 'check-label' : 'check-label hidden';
     });
 
     const more = el('details', { class: 'more-box' }, [
@@ -1328,6 +1417,7 @@
           splitMethod,
           splitAmt,
           splitUpiWrap,
+          splitCardWrap,
           el('button', {
             type: 'button',
             text: 'Split pay',
@@ -1336,12 +1426,16 @@
                 if (splitMethod.value === 'UPI' && !splitUpiCb.checked) {
                   throw new Error('Tick "Money arrived" to confirm UPI split payment.');
                 }
+                if (splitMethod.value === 'CARD' && !splitCardCb.checked) {
+                  throw new Error('Tick "Card payment approved" before saving card split payment.');
+                }
                 await api(`/api/v1/staff/orders/${encodeURIComponent(o.orderId)}/settle`, {
                   method: 'POST',
                   headers: { 'Idempotency-Key': uuid() },
                   body: {
                     method: splitMethod.value,
                     upiConfirmed: splitMethod.value === 'UPI' ? true : undefined,
+                    cardConfirmed: splitMethod.value === 'CARD' ? true : undefined,
                     amountPaise: parseRupeesToPaise(splitAmt.value),
                     expectedTotalPaise: o.totalPaise,
                     expectedRemainingPaise: remainingPaise,
@@ -1350,6 +1444,7 @@
                 });
                 draft.splitAmt = '';
                 draft.splitUpiConfirmed = false;
+                draft.splitCardConfirmed = false;
                 await refreshLiveViews();
               } catch (e) { handleActionError(e); }
             },
@@ -1410,8 +1505,9 @@
       else openOrderMoreIds.delete(o.orderId);
     });
 
+    const paidMethodsText = formatPaidMethodsSummary(o.payments);
     const summaryText = o.paidPaise > 0
-      ? `Total ${formatPaise(o.totalPaise)} · Paid ${formatPaise(o.paidPaise)} · Remaining ${formatPaise(remainingPaise)}`
+      ? `Total ${formatPaise(o.totalPaise)} · Paid ${formatPaise(o.paidPaise)}${paidMethodsText ? ` (${paidMethodsText})` : ''} · Remaining ${formatPaise(remainingPaise)}`
       : formatPaise(o.totalPaise);
 
     const timeStr = formatLocalTime(o.createdAt);
@@ -1638,6 +1734,7 @@
     addKpi('Tax', formatPaise(d.totalTaxPaise));
     addKpi('Expected cash', formatPaise(d.expectedCashPaise));
     addKpi('Expected UPI', formatPaise(d.expectedUpiPaise));
+    addKpi('Expected card', formatPaise(d.expectedCardPaise));
     addKpi('Refunds', formatPaise(d.totalRefundsPaise));
     addKpi('Waived', formatPaise(d.totalWaivedPaise));
     addKpi('Open orders', String(d.unclosedOrdersCount));

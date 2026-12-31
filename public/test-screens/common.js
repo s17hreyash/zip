@@ -278,6 +278,12 @@
     REFUNDED: 'Refunded',
   };
 
+  const PAYMENT_METHOD_LABELS = {
+    CASH: 'Cash',
+    UPI: 'UPI',
+    CARD: 'Card',
+  };
+
   const ROLE_LABELS = {
     OWNER: 'Owner',
     MANAGER: 'Manager',
@@ -294,6 +300,26 @@
 
   function paymentStatusLabel(st) {
     return PAYMENT_STATUS_LABELS[st] || st || '';
+  }
+
+  function paymentMethodLabel(m) {
+    return PAYMENT_METHOD_LABELS[m] || m || '';
+  }
+
+  function formatPaidMethodsSummary(payments) {
+    if (!Array.isArray(payments) || payments.length === 0) return '';
+    const totals = new Map();
+    for (const p of payments) {
+      if (p.status !== 'PAID') continue;
+      totals.set(p.method, (totals.get(p.method) || 0) + Number(p.amountPaise || 0));
+    }
+    if (totals.size === 0) return '';
+    const parts = [];
+    for (const method of ['CASH', 'UPI', 'CARD']) {
+      const amt = totals.get(method);
+      if (amt > 0) parts.push(`${paymentMethodLabel(method)} ${formatPaise(amt)}`);
+    }
+    return parts.join(' + ');
   }
 
   function roleLabel(role) {
@@ -390,6 +416,8 @@
     channelLabel,
     orderStatusLabel,
     paymentStatusLabel,
+    paymentMethodLabel,
+    formatPaidMethodsSummary,
     roleLabel,
     formatStaffLabel,
     formatLocalTime,
