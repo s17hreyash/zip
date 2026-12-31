@@ -10,7 +10,6 @@
     uuid,
     api,
     onUnauthorized,
-    showStatus,
     openDialog,
     channelLabel,
     orderStatusLabel,
@@ -47,6 +46,25 @@
   let sse = null;
   let lastEventId = '';
   let refreshTimer = null;
+  let statusToastTimer = null;
+  let postActionToastTimer = null;
+
+  const KITCHEN_DONE_STATUSES = new Set(['READY', 'COMPLETED']);
+
+  function countUnprintedPendingKotItems(session) {
+    if (!session || !Array.isArray(session.orders)) return 0;
+    let count = 0;
+    for (const o of session.orders) {
+      if (KITCHEN_DONE_STATUSES.has(o.orderStatus)) continue;
+      for (const it of o.items || []) {
+        const activeQty = it.activeQuantity ?? it.quantity ?? 0;
+        if (it.kotPrintedAt === null && activeQty > 0 && !it.isCancelled) {
+          count += activeQty;
+        }
+      }
+    }
+    return count;
+  }
 
   const STATE_LABELS = {
     FREE: 'Free',
@@ -133,31 +151,88 @@
   function updateBannerSlot() {
     const sHidden = $('status').classList.contains('hidden');
     const pHidden = $('postActionBar').classList.contains('hidden');
-    $('bannerSlot').className = sHidden && pHidden ? 'banner-slot all-hidden' : 'banner-slot';
+    $('bannerSlot').className = sHidden && pHidden ? 'toast-stack hidden' : 'toast-stack';
+  }
+
+  function dismissStatus() {
+    if (statusToastTimer) {
+      clearTimeout(statusToastTimer);
+      statusToastTimer = null;
+    }
+    const node = $('status');
+    clear(node);
+    node.className = 'toast hidden';
+    node.setAttribute('role', 'status');
+    node.setAttribute('aria-live', 'polite');
+    updateBannerSlot();
+  }
+
+  function dismissPostAction() {
+    if (postActionToastTimer) {
+      clearTimeout(postActionToastTimer);
+      postActionToastTimer = null;
+    }
+    const bar = $('postActionBar');
+    clear(bar);
+    bar.className = 'toast ok hidden';
+    updateBannerSlot();
   }
 
   function notify(msg, kind) {
-    showStatus($('status'), msg, kind);
+    if (statusToastTimer) {
+      clearTimeout(statusToastTimer);
+      statusToastTimer = null;
+    }
+    const k = kind || 'ok';
+    const isError = k === 'err';
+    const node = $('status');
+    clear(node);
+    node.className = `toast ${k}`;
+    node.setAttribute('role', isError ? 'alert' : 'status');
+    node.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+    node.appendChild(el('div', { class: 'toast-head' }, [
+      el('span', { class: 'toast-msg', text: msg }),
+      el('button', {
+        type: 'button',
+        class: 'toast-dismiss',
+        'aria-label': isError ? 'Dismiss error' : 'Dismiss message',
+        text: '×',
+        onclick: dismissStatus,
+      }),
+    ]));
     updateBannerSlot();
+    if (!isError) {
+      statusToastTimer = setTimeout(dismissStatus, 3000);
+    }
   }
 
   function showPostActionPrint(label, buttons) {
+    if (postActionToastTimer) {
+      clearTimeout(postActionToastTimer);
+      postActionToastTimer = null;
+    }
     const bar = $('postActionBar');
     clear(bar);
-    bar.className = 'ok row';
-    bar.appendChild(el('strong', { text: label }));
-    for (const b of buttons) {
-      bar.appendChild(el('button', { type: 'button', class: b.primary ? 'primary' : '', text: b.text, onclick: b.onclick }));
+    bar.className = 'toast ok';
+    bar.appendChild(el('div', { class: 'toast-head' }, [
+      el('strong', { class: 'toast-msg', text: label }),
+      el('button', {
+        type: 'button',
+        class: 'toast-dismiss',
+        'aria-label': 'Dismiss message',
+        text: '×',
+        onclick: dismissPostAction,
+      }),
+    ]));
+    if (Array.isArray(buttons) && buttons.length > 0) {
+      const actionsRow = el('div', { class: 'toast-actions' });
+      for (const b of buttons) {
+        actionsRow.appendChild(el('button', { type: 'button', class: b.primary ? 'primary' : '', text: b.text, onclick: b.onclick }));
+      }
+      bar.appendChild(actionsRow);
     }
-    bar.appendChild(el('button', {
-      type: 'button',
-      text: 'Dismiss',
-      onclick: () => {
-        bar.className = 'hidden';
-        updateBannerSlot();
-      },
-    }));
     updateBannerSlot();
+    postActionToastTimer = setTimeout(dismissPostAction, 10000);
   }
 
   function parseRupeesToPaise(val) {
@@ -882,6 +957,11 @@
         ]) : null,
         el('div', { class: 'row' }, [
           el('button', { type: 'button', text: 'Print Bill', onclick: () => openPrint('session', session.id, 'RECEIPT') }),
+          table.unprintedKotItemCount > 0 ? el('button', {
+            type: 'button',
+            text: `Print Kitchen Ticket (${table.unprintedKotItemCount} new)`,
+            onclick: () => openPrint('session', session.id, 'KOT'),
+          }) : null,
           session.lastKotPrintedAt ? el('button', {
             type: 'button',
             text: 'Reprint last KOT',
@@ -1057,11 +1137,12 @@
         setTimeout(() => refreshLiveViews().catch(() => {}), 600);
       }));
       actions.appendChild(printBillBtn);
-      if (table.unprintedKotItemCount > 0) {
+      const pendingKotCount = countUnprintedPendingKotItems(session);
+      if (pendingKotCount > 0) {
         actions.appendChild(el('button', {
           type: 'button',
           class: 'secondary action-full',
-          text: `Print Kitchen Ticket (${table.unprintedKotItemCount} new)`,
+          text: `Print Kitchen Ticket (${pendingKotCount} new)`,
           onclick: () => openPrint('session', session.id, 'KOT'),
         }));
       }
