@@ -23,7 +23,8 @@ export type Permission =
   | 'payment.waive'
   | 'payment.refund'
   | 'day_end.close'
-  | 'reports.read';
+  | 'reports.read'
+  | 'expenses.manage';
 
 // Permissions that can NEVER be escalated to non-OWNER roles via permissions_json overrides.
 const OWNER_ONLY_HARD_LOCK: ReadonlySet<Permission> = new Set<Permission>([
@@ -57,6 +58,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'payment.refund',
     'day_end.close',
     'reports.read',
+    'expenses.manage',
   ]),
   MANAGER: new Set<Permission>([
     'staff.members.read',
@@ -75,6 +77,7 @@ const ROLE_PERMISSIONS: Record<StaffRole, ReadonlySet<Permission>> = {
     'payment.refund',
     'day_end.close',
     'reports.read',
+    'expenses.manage',
   ]),
   BARISTA_STAFF: new Set<Permission>([]),
 };

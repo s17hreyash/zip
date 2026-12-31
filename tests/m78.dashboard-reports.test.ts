@@ -440,9 +440,19 @@ describe('M7.8 — Owner Dashboard & Monthly Report (Day-End Parity, RBAC & Cros
 
       // Expenses & profit NEVER Rs 0, explicitly "Not added yet"
       expect(dash.expenses).toEqual({ status: 'NOT_ADDED_YET', label: 'Not added yet', amountPaise: null });
-      expect(dash.profit).toEqual({ status: 'NOT_ADDED_YET', label: 'Not added yet', amountPaise: null });
+      expect(dash.profit).toEqual({
+        status: 'NOT_ADDED_YET',
+        label: 'Not added yet',
+        formula: 'sales - tax - refunds - waived - expenses',
+        amountPaise: null,
+      });
       expect(mo.expenses).toEqual({ status: 'NOT_ADDED_YET', label: 'Not added yet', amountPaise: null });
-      expect(mo.profit).toEqual({ status: 'NOT_ADDED_YET', label: 'Not added yet', amountPaise: null });
+      expect(mo.profit).toEqual({
+        status: 'NOT_ADDED_YET',
+        label: 'Not added yet',
+        formula: 'sales - tax - refunds - waived - expenses',
+        amountPaise: null,
+      });
 
       // Hourly sum === daily total === monthly total === channel split sum
       const hourlySum = (dash.salesByHour as Array<{ salesPaise: number }>).reduce((s, h) => s + h.salesPaise, 0);

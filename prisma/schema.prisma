@@ -131,6 +131,22 @@ enum PaymentMethod {
   @@map("payment_method")
 }
 
+enum ExpensePaymentMethod {
+  CASH
+  UPI
+  CARD
+  BANK
+
+  @@map("expense_payment_method")
+}
+
+enum EntryStatus {
+  ACTIVE
+  CANCELLED
+
+  @@map("entry_status")
+}
+
 enum DiscountType {
   FLAT_PAISE
   PERCENT_BPS
@@ -291,6 +307,11 @@ model Cafe {
   offlineSyncBatches    OfflineSyncBatch[]
   priceMismatchFlags    PriceMismatchFlag[]
   dayEndClosings        DayEndClosing[]
+  expenseCategories     ExpenseCategory[]
+  expenses              Expense[]
+  vendors               Vendor[]
+  vendorBills           VendorBill[]
+  vendorBillPayments    VendorBillPayment[]
   feedback              Feedback[]
   notificationOutbox    NotificationOutbox[]
   auditLogs             AuditLog[]
@@ -1089,6 +1110,7 @@ model DayEndClosing {
   cashVariancePaise           Int?         @map("cash_variance_paise")
   expectedUpiPaise            Int          @default(0) @map("expected_upi_paise")
   expectedCardPaise           Int          @default(0) @map("expected_card_paise")
+  drawerCashOutPaise          Int          @default(0) @map("drawer_cash_out_paise")
   totalSalesPaise             BigInt       @default(0) @map("total_sales_paise")
   totalTaxPaise               BigInt       @default(0) @map("total_tax_paise")
   totalRefundsPaise           Int          @default(0) @map("total_refunds_paise")
@@ -1108,6 +1130,125 @@ model DayEndClosing {
 
   @@unique([cafeId, businessDate])
   @@map("day_end_closings")
+}
+
+// ---------------------------------------------------------------------------
+// 5b. Expenses & Vendor Bills (Phase b — M7.9)
+// ---------------------------------------------------------------------------
+
+model ExpenseCategory {
+  id        String   @id @default(uuid()) @db.Uuid
+  cafeId    String   @map("cafe_id") @db.Uuid
+  name      String
+  isDefault Boolean  @default(false) @map("is_default")
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  cafe        Cafe         @relation(fields: [cafeId], references: [id])
+  expenses    Expense[]
+  vendorBills VendorBill[]
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, name])
+  @@map("expense_categories")
+}
+
+model Expense {
+  id                String               @id @default(uuid()) @db.Uuid
+  cafeId            String               @map("cafe_id") @db.Uuid
+  categoryId        String               @map("category_id") @db.Uuid
+  expenseDate       DateTime             @map("expense_date") @db.Date
+  amountPaise       Int                  @map("amount_paise")
+  paymentMethod     ExpensePaymentMethod @map("payment_method")
+  fromCashDrawer    Boolean              @default(false) @map("from_cash_drawer")
+  note              String?
+  status            EntryStatus          @default(ACTIVE)
+  cancelReason      String?              @map("cancel_reason")
+  cancelledAt       DateTime?            @map("cancelled_at") @db.Timestamptz(6)
+  cancelledByUserId String?              @map("cancelled_by_user_id") @db.Uuid
+  createdByUserId   String               @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe     Cafe            @relation(fields: [cafeId], references: [id])
+  category ExpenseCategory @relation(fields: [cafeId, categoryId], references: [cafeId, id])
+
+  @@unique([cafeId, id])
+  @@index([cafeId, expenseDate])
+  @@map("expenses")
+}
+
+model Vendor {
+  id        String   @id @default(uuid()) @db.Uuid
+  cafeId    String   @map("cafe_id") @db.Uuid
+  name      String
+  phone     String?
+  notes     String?
+  isActive  Boolean  @default(true) @map("is_active")
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe  Cafe         @relation(fields: [cafeId], references: [id])
+  bills VendorBill[]
+
+  @@unique([cafeId, id])
+  @@unique([cafeId, name])
+  @@map("vendors")
+}
+
+model VendorBill {
+  id                String      @id @default(uuid()) @db.Uuid
+  cafeId            String      @map("cafe_id") @db.Uuid
+  vendorId          String      @map("vendor_id") @db.Uuid
+  categoryId        String      @map("category_id") @db.Uuid
+  billDate          DateTime    @map("bill_date") @db.Date
+  billNumber        String?     @map("bill_number")
+  amountPaise       Int         @map("amount_paise")
+  note              String?
+  status            EntryStatus @default(ACTIVE)
+  cancelReason      String?     @map("cancel_reason")
+  cancelledAt       DateTime?   @map("cancelled_at") @db.Timestamptz(6)
+  cancelledByUserId String?     @map("cancelled_by_user_id") @db.Uuid
+  createdByUserId   String      @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime    @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime    @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe     Cafe                @relation(fields: [cafeId], references: [id])
+  vendor   Vendor              @relation(fields: [cafeId, vendorId], references: [cafeId, id])
+  category ExpenseCategory     @relation(fields: [cafeId, categoryId], references: [cafeId, id])
+  payments VendorBillPayment[]
+
+  @@unique([cafeId, id])
+  @@index([cafeId, billDate])
+  @@index([cafeId, vendorId])
+  @@map("vendor_bills")
+}
+
+model VendorBillPayment {
+  id                String               @id @default(uuid()) @db.Uuid
+  cafeId            String               @map("cafe_id") @db.Uuid
+  vendorBillId      String               @map("vendor_bill_id") @db.Uuid
+  paidDate          DateTime             @map("paid_date") @db.Date
+  amountPaise       Int                  @map("amount_paise")
+  paymentMethod     ExpensePaymentMethod @map("payment_method")
+  fromCashDrawer    Boolean              @default(false) @map("from_cash_drawer")
+  reference         String?
+  note              String?
+  status            EntryStatus          @default(ACTIVE)
+  cancelReason      String?              @map("cancel_reason")
+  cancelledAt       DateTime?            @map("cancelled_at") @db.Timestamptz(6)
+  cancelledByUserId String?              @map("cancelled_by_user_id") @db.Uuid
+  createdByUserId   String               @map("created_by_user_id") @db.Uuid
+  createdAt         DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt         DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  cafe       Cafe       @relation(fields: [cafeId], references: [id])
+  vendorBill VendorBill @relation(fields: [cafeId, vendorBillId], references: [cafeId, id])
+
+  @@unique([cafeId, id])
+  @@index([cafeId, paidDate])
+  @@index([cafeId, vendorBillId])
+  @@map("vendor_bill_payments")
 }
 
 // ---------------------------------------------------------------------------

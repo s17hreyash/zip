@@ -1742,6 +1742,7 @@
     addKpi('Expected cash', formatPaise(d.expectedCashPaise));
     addKpi('Expected UPI', formatPaise(d.expectedUpiPaise));
     addKpi('Expected card', formatPaise(d.expectedCardPaise));
+    addKpi('Drawer cash out', formatPaise(d.drawerCashOutPaise || 0));
     addKpi('Refunds', formatPaise(d.totalRefundsPaise));
     addKpi('Waived', formatPaise(d.totalWaivedPaise));
     addKpi('Open orders', String(d.unclosedOrdersCount));

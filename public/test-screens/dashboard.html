@@ -12,6 +12,7 @@
     <nav class="topbar-nav" aria-label="Dashboard navigation">
       <a class="nav-link" href="/test/counter">Billing</a>
       <a class="nav-link active" href="/test/dashboard">Dashboard</a>
+      <a id="navExpensesLink" class="nav-link hidden" href="/test/expenses">Expenses</a>
     </nav>
     <div class="topbar-spacer"></div>
     <button id="logoutBtn" type="button" class="danger hidden">Log out</button>
@@ -53,6 +54,7 @@
           <button id="tabTodayBtn" type="button" class="view-tab active" role="tab" aria-selected="true">Today</button>
           <button id="tabMonthBtn" type="button" class="view-tab" role="tab" aria-selected="false">Monthly</button>
         </div>
+        <a class="menu-list-item dash-back-link" href="/test/expenses">Expenses &amp; Vendors →</a>
       </div>
 
       <!-- TODAY PANEL -->
@@ -78,12 +80,17 @@
         </div>
 
         <div class="card stack-sm">
+          <h2>Expenses by category</h2>
+          <div id="todayExpenseCats" class="stack-sm"></div>
+        </div>
+
+        <div class="card stack-sm">
           <h2>Top items</h2>
           <div id="todayTopItems" class="stack-sm"></div>
         </div>
 
         <p class="muted dash-note">
-          Sales = orders that are fully paid, refunded (not cancelled/rejected/expired), or completed, after discounts and including tax. Each order is counted once on its business date. Refunds and waived amounts are shown separately; payment split nets refunds per method to match Day-End.
+          Sales = orders that are fully paid, refunded (not cancelled/rejected/expired), or completed, after discounts and including tax. Estimated profit = Sales − Tax − Refunds − Waived − Expenses. Vendor bills count once on their bill date (payments never double-count).
         </p>
       </section>
 
@@ -116,12 +123,17 @@
         </div>
 
         <div class="card stack-sm">
+          <h2>Expenses by category (where money went)</h2>
+          <div id="monthExpenseCats" class="stack-sm"></div>
+        </div>
+
+        <div class="card stack-sm">
           <h2>Best sellers</h2>
           <div id="monthBestSellers" class="stack-sm"></div>
         </div>
 
         <p class="muted dash-note">
-          Sales = orders that are fully paid, refunded (not cancelled/rejected/expired), or completed, after discounts and including tax. Expenses and profit are not built yet and are marked "Not added yet".
+          Sales = orders that are fully paid, refunded (not cancelled/rejected/expired), or completed, after discounts and including tax. Estimated profit = Sales − Tax − Refunds − Waived − Expenses. Vendor bills count once on their bill date (payments never double-count).
         </p>
       </section>
     </div>

@@ -35,6 +35,7 @@
     isAuthenticated = false;
     $('appSection').classList.add('hidden');
     $('logoutBtn').classList.add('hidden');
+    $('navExpensesLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -219,9 +220,23 @@
       { label: 'Tax (GST)', value: formatPaise(d.taxPaise), sub: 'Included in sales' },
       { label: 'Refunds', value: formatPaise(d.refundsPaise), sub: 'Shown separately' },
       { label: 'Waived', value: formatPaise(d.waivedPaise), sub: 'Shown separately' },
-      { label: 'Expenses', value: d.expenses.label, sub: 'Module planned in Phase (b)', muted: true },
-      { label: 'Profit', value: d.profit.label, sub: 'Requires expenses first', muted: true },
+      d.expenses.status === 'RECORDED'
+        ? { label: 'Expenses', value: formatPaise(d.expenses.amountPaise), sub: `${d.expenses.expenseCount} exp · ${d.expenses.vendorBillCount} bill${d.expenses.vendorBillCount === 1 ? '' : 's'}` }
+        : { label: 'Expenses', value: d.expenses.label, sub: 'Add in Expenses & Vendors', muted: true },
+      d.profit.status === 'ESTIMATED'
+        ? { label: 'Estimated profit', value: formatPaise(d.profit.amountPaise), sub: 'Sales − Tax − Refunds − Waived − Expenses' }
+        : { label: 'Estimated profit', value: d.profit.label, sub: 'Needs expenses first', muted: true },
     ]);
+
+    renderHorizontalBreakdown(
+      $('todayExpenseCats'),
+      (d.expensesByCategory || []).map((c) => ({
+        label: c.name,
+        valuePaise: c.amountPaise,
+        meta: `${c.count} entr${c.count === 1 ? 'y' : 'ies'}`,
+      })),
+      'No expenses or vendor bills recorded for this date.',
+    );
 
     renderHorizontalBreakdown(
       $('todayPaymentSplit'),
@@ -260,9 +275,23 @@
       { label: 'Tax (GST)', value: formatPaise(d.taxPaise), sub: 'Included in sales' },
       { label: 'Refunds', value: formatPaise(d.refundsPaise), sub: 'Shown separately' },
       { label: 'Waived', value: formatPaise(d.waivedPaise), sub: 'Shown separately' },
-      { label: 'Expenses', value: d.expenses.label, sub: 'Module planned in Phase (b)', muted: true },
-      { label: 'Profit', value: d.profit.label, sub: 'Requires expenses first', muted: true },
+      d.expenses.status === 'RECORDED'
+        ? { label: 'Expenses', value: formatPaise(d.expenses.amountPaise), sub: `${d.expenses.expenseCount} exp · ${d.expenses.vendorBillCount} bill${d.expenses.vendorBillCount === 1 ? '' : 's'}` }
+        : { label: 'Expenses', value: d.expenses.label, sub: 'Add in Expenses & Vendors', muted: true },
+      d.profit.status === 'ESTIMATED'
+        ? { label: 'Estimated profit', value: formatPaise(d.profit.amountPaise), sub: 'Sales − Tax − Refunds − Waived − Expenses' }
+        : { label: 'Estimated profit', value: d.profit.label, sub: 'Needs expenses first', muted: true },
     ]);
+
+    renderHorizontalBreakdown(
+      $('monthExpenseCats'),
+      (d.expensesByCategory || []).map((c) => ({
+        label: c.name,
+        valuePaise: c.amountPaise,
+        meta: `${c.count} entr${c.count === 1 ? 'y' : 'ies'}`,
+      })),
+      'No expenses or vendor bills recorded for this month.',
+    );
 
     renderSvgVerticalBars(
       $('dailyChartBox'),
@@ -333,9 +362,11 @@
     if (me.role !== 'OWNER' && me.role !== 'MANAGER') {
       $('forbiddenCard').classList.remove('hidden');
       $('dashContent').classList.add('hidden');
+      $('navExpensesLink').classList.add('hidden');
       return;
     }
 
+    $('navExpensesLink').classList.remove('hidden');
     $('forbiddenCard').classList.add('hidden');
     $('dashContent').classList.remove('hidden');
     $('dashSubtitle').textContent = formatStaffLabel(me.user.fullName, me.role);

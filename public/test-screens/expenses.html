@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>.ZIP — Expenses &amp; Vendors</title>
+  <link rel="stylesheet" href="/test/styles.css">
+</head>
+<body class="page-standard">
+  <header class="topbar">
+    <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
+    <nav class="topbar-nav" aria-label="Expenses navigation">
+      <a class="nav-link" href="/test/counter">Billing</a>
+      <a class="nav-link" href="/test/dashboard">Dashboard</a>
+      <a class="nav-link active" href="/test/expenses">Expenses</a>
+    </nav>
+    <div class="topbar-spacer"></div>
+    <button id="logoutBtn" type="button" class="danger hidden">Log out</button>
+  </header>
+
+  <main id="loginSection" class="login-shell">
+    <form id="loginForm" class="login-card">
+      <h1>Expenses Sign-In</h1>
+      <p id="loginNotice" class="muted">Owner and Manager only. Sign in to record expenses and vendor bills.</p>
+      <label class="login-field">
+        <span>Email or phone</span>
+        <input id="loginEmail" type="text" autocomplete="username" placeholder="owner@demo.local" required>
+      </label>
+      <label class="login-field">
+        <span>Password</span>
+        <input id="loginPass" type="password" autocomplete="current-password" required>
+      </label>
+      <button id="loginBtn" type="submit" class="primary big">Sign In</button>
+      <div id="loginStatus" class="hidden" role="alert"></div>
+    </form>
+  </main>
+
+  <main id="appSection" class="page-container dash-container hidden">
+    <div id="statusBar" class="hidden" role="status" aria-live="polite"></div>
+
+    <div id="forbiddenCard" class="card stack-sm hidden">
+      <h1>Access Denied</h1>
+      <p class="muted">Expenses and vendor bills are only available to Owners and Managers.</p>
+      <div><a class="menu-list-item dash-back-link" href="/test/counter">← Back to Billing</a></div>
+    </div>
+
+    <div id="expContent" class="stack hidden">
+      <div class="dash-header">
+        <div>
+          <h1>Expenses &amp; Vendors</h1>
+          <p class="muted">Vendor bills count as an expense once on their bill date. Paying a bill does not count it twice.</p>
+        </div>
+        <div class="dash-view-switch" role="tablist" aria-label="Expenses tabs">
+          <button id="tabExpBtn" type="button" class="view-tab active" role="tab" aria-selected="true">Expenses</button>
+          <button id="tabVendorsBtn" type="button" class="view-tab" role="tab" aria-selected="false">Vendors &amp; Bills</button>
+        </div>
+      </div>
+
+      <!-- EXPENSES TAB -->
+      <section id="expensesPanel" class="stack" aria-label="Expenses">
+        <form id="addExpenseForm" class="card stack-sm">
+          <h2>Add expense</h2>
+          <div class="grid-2">
+            <label class="login-field">
+              <span>Date</span>
+              <input id="expDate" type="date" required>
+            </label>
+            <label class="login-field">
+              <span>Amount (Rs)</span>
+              <input id="expAmountRs" type="number" step="0.01" min="0.01" required placeholder="0.00">
+            </label>
+            <label class="login-field">
+              <span>Category</span>
+              <select id="expCategory" required></select>
+            </label>
+            <label class="login-field">
+              <span>Paid by</span>
+              <select id="expMethod">
+                <option value="CASH">Cash</option>
+                <option value="UPI">UPI</option>
+                <option value="CARD">Card</option>
+                <option value="BANK">Bank</option>
+              </select>
+            </label>
+          </div>
+          <label id="expDrawerWrap" class="check-label">
+            <input id="expFromDrawer" type="checkbox">
+            <span>Cash taken from counter drawer (reduces Day-End cash)</span>
+          </label>
+          <label class="login-field">
+            <span>Note (optional)</span>
+            <input id="expNote" type="text" maxlength="300" placeholder="e.g. Milk &amp; coffee beans">
+          </label>
+          <button type="submit" class="primary big">Save Expense</button>
+        </form>
+
+        <form id="addCategoryForm" class="card dash-toolbar">
+          <label class="dash-picker">
+            <span>Custom category</span>
+            <input id="newCatName" type="text" minlength="2" maxlength="60" placeholder="e.g. Packaging" required>
+          </label>
+          <button type="submit" class="secondary">Add Category</button>
+        </form>
+
+        <div class="card stack-sm">
+          <div class="row-between">
+            <h2>Recent expenses</h2>
+            <label class="check-label">
+              <input id="showCancelledExp" type="checkbox">
+              <span>Show cancelled</span>
+            </label>
+          </div>
+          <div id="expensesList" class="stack-sm"></div>
+        </div>
+      </section>
+
+      <!-- VENDORS & BILLS TAB -->
+      <section id="vendorsPanel" class="stack hidden" aria-label="Vendors and bills">
+        <form id="addVendorForm" class="card stack-sm">
+          <h2>Add vendor</h2>
+          <div class="grid-2">
+            <label class="login-field">
+              <span>Vendor name</span>
+              <input id="vendorName" type="text" minlength="2" maxlength="100" required placeholder="e.g. Dairy Farm">
+            </label>
+            <label class="login-field">
+              <span>Phone (optional)</span>
+              <input id="vendorPhone" type="tel" maxlength="25" placeholder="+91...">
+            </label>
+          </div>
+          <button type="submit" class="secondary">Save Vendor</button>
+        </form>
+
+        <div class="card stack-sm">
+          <h2>Vendors &amp; pending totals</h2>
+          <div id="vendorsList" class="stack-sm"></div>
+        </div>
+
+        <form id="addBillForm" class="card stack-sm">
+          <h2>Add vendor bill</h2>
+          <div class="grid-2">
+            <label class="login-field">
+              <span>Vendor</span>
+              <select id="billVendor" required></select>
+            </label>
+            <label class="login-field">
+              <span>Category</span>
+              <select id="billCategory" required></select>
+            </label>
+            <label class="login-field">
+              <span>Bill date</span>
+              <input id="billDate" type="date" required>
+            </label>
+            <label class="login-field">
+              <span>Amount (Rs)</span>
+              <input id="billAmountRs" type="number" step="0.01" min="0.01" required placeholder="0.00">
+            </label>
+            <label class="login-field">
+              <span>Bill no. (optional)</span>
+              <input id="billNumber" type="text" maxlength="50" placeholder="INV-123">
+            </label>
+            <label class="login-field">
+              <span>Note (optional)</span>
+              <input id="billNote" type="text" maxlength="300" placeholder="Optional details">
+            </label>
+          </div>
+          <button type="submit" class="primary big">Save Vendor Bill</button>
+        </form>
+
+        <div class="card stack-sm">
+          <div class="row-between">
+            <h2>Vendor bills</h2>
+            <label class="check-label">
+              <input id="showCancelledBills" type="checkbox">
+              <span>Show cancelled</span>
+            </label>
+          </div>
+          <div id="billsList" class="stack-sm"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script src="/test/common.js"></script>
+  <script src="/test/expenses.js"></script>
+</body>
+</html>

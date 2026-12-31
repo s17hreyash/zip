@@ -358,7 +358,7 @@ To keep the Owner Dashboard, Monthly Report, and Day-End Closing 100% consistent
 | **Waived amounts** | **NOT subtracted from `Sales`** and **not** counted in Cash/UPI/Card collected totals. Shown separately as `waivedPaise`. |
 | **Bills & Average bill** | `billCount` = standalone completed orders + distinct `table_session_id`s with at least one completed order. `averageBillPaise` = `Sales / billCount` rounded half-up in integer paise (`0` if `billCount === 0`). |
 | **Hourly / Channel / Item breakdowns** | Table-session net totals and discounts are allocated proportionally using largest-remainder integer paise so `sum(hourlySales) === today.salesPaise`, `sum(dailySales) === month.salesPaise`, and `sum(byOrderType) === month.salesPaise` down to the exact paise. Cancelled/removed item quantities (`activeQuantity = 0`) are excluded from top items & best sellers. |
-| **Expenses & Profit** | **Not built yet (Phase (b), `M7.9`).** API returns `amountPaise: null` with label **`"Not added yet"`**. The UI **never** displays `Rs 0` for expenses/profit and **never** treats sales as profit. |
+| **Expenses & Profit** | **Built Phase (b) (`M7.9`).** Expenses = `ACTIVE` standalone expenses (`expense_date`) + `ACTIVE` vendor bills **once** (`bill_date`); vendor bill payments **never** double-count. Cash drawn from the counter drawer reduces Day-End `expectedCashPaise`. When no expenses exist, API returns `amountPaise: null` with label **`"Not added yet"`**. Once expenses exist, **`Estimated profit = Sales − Tax − Refunds − Waived − Expenses`**. |
 
 ---
 

@@ -173,13 +173,11 @@ flowchart LR
 
 ### **Phase (b) — Expenses & Vendor Bills**
 
-#### **M7.9 — Expenses with Categories & Vendor Bills *(Planned)***
+#### **M7.9 — Expenses with Categories & Vendor Bills *(Built — `0010_expenses_and_vendors`)***
 - **Depends on:** M7.8.
-- **Scope:** `expense_categories`, `expenses` (amount in integer paise, category, payment method `Cash`/`UPI`/`Card`, date, note, audit log), `vendors`, and `vendor_bills` (bill total, **paid** amount, **pending** amount, partial payments, due date, category). Feeds directly into Owner Dashboard (today's expenses & profit) and Monthly Report ("where money went" & profit).
+- **Scope:** `expense_categories` (`Rent`, `Utilities`, `Raw materials`, `Salary`, `Other`, plus custom), `expenses` (`CASH`/`UPI`/`CARD`/`BANK`, `from_cash_drawer`), `vendors`, `vendor_bills` (counted **once** on `bill_date`), `vendor_bill_payments` (part payments, pending balance, **never** double-counted as expenses), no hard deletes (cancel with mandatory reason + `audit_logs`), `day_end_closings.drawer_cash_out_paise` reducing Day-End `expectedCashPaise`, phone-friendly `/test/expenses` page, and Dashboard/Monthly **`Expenses by category`** + **`Estimated profit = sales - tax - refunds - waived - expenses`** (`"Not added yet"` when no expenses recorded).
 - **Runnable Acceptance Tests:**
-  - Recording an expense updates today's Owner Dashboard expenses & profit and Monthly Report category breakdown immediately.
-  - Partial payment on a vendor bill accurately decreases pending balance (`pending = total - paid`); overpayment rejected (`409`).
-  - Unauthorized roles receive `403`; cross-cafe vendor/bill IDs return `404`.
+  - `tests/m79.expenses-vendors.test.ts`: verifies default + custom categories, totals, vendor bill part payments & overpayment block (`409`), **zero double-counting** when paying a vendor bill, drawer cash-out reducing Day-End `expectedCashPaise`, cancel with reason (no hard delete, blocks bill cancel while active payments exist), closed day-end immutability, `Estimated profit` formula vs `"Not added yet"`, Owner/Manager-only RBAC (even with `expenses.manage` override on `BARISTA_STAFF`), and cross-cafe isolation (`404`).
 
 ### **Phase (c) — Offline Billing, Printing, GST, Hosting & Real WhatsApp**
 

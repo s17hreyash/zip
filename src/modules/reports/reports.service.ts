@@ -6,6 +6,7 @@ import {
   aggregateCountableSalesOrders,
   countableSalesOrderWhere,
 } from '../billing/sales.js';
+import { computeDrawerCashOutPaise, computeExpensesSummary } from '../expenses/expenses.service.js';
 
 const ALL_CHANNELS: OrderChannel[] = [
   'DINE_IN',
@@ -16,11 +17,51 @@ const ALL_CHANNELS: OrderChannel[] = [
   'DELIVERY',
 ];
 
+const PROFIT_FORMULA = 'sales - tax - refunds - waived - expenses';
+
 const NOT_ADDED_YET = {
   status: 'NOT_ADDED_YET' as const,
   label: 'Not added yet',
   amountPaise: null as null,
 };
+
+function buildExpensesAndProfit(input: {
+  totalSalesPaise: bigint;
+  totalTaxPaise: bigint;
+  refundsPaise: number;
+  waivedPaise: number;
+  exp: Awaited<ReturnType<typeof computeExpensesSummary>>;
+}) {
+  if (!input.exp.hasExpenses) {
+    return {
+      expenses: NOT_ADDED_YET,
+      profit: { ...NOT_ADDED_YET, formula: PROFIT_FORMULA },
+      expensesByCategory: [] as typeof input.exp.byCategory,
+    };
+  }
+  const estimatedProfitBig =
+    input.totalSalesPaise -
+    input.totalTaxPaise -
+    BigInt(input.refundsPaise) -
+    BigInt(input.waivedPaise) -
+    input.exp.totalExpensesPaiseBigInt;
+  return {
+    expenses: {
+      status: 'RECORDED' as const,
+      label: 'Expenses',
+      amountPaise: input.exp.totalExpensesPaise,
+      expenseCount: input.exp.expenseCount,
+      vendorBillCount: input.exp.vendorBillCount,
+    },
+    profit: {
+      status: 'ESTIMATED' as const,
+      label: 'Estimated profit',
+      formula: PROFIT_FORMULA,
+      amountPaise: Number(estimatedProfitBig),
+    },
+    expensesByCategory: input.exp.byCategory,
+  };
+}
 
 function assertOwnerOrManager(auth: StaffAuthContext): void {
   if (auth.role !== 'OWNER' && auth.role !== 'MANAGER') {
@@ -128,7 +169,7 @@ export async function getDashboardReport(
   const businessDate = parseBusinessDate(businessDateStr);
   const { startUtc, endUtc } = getLocalDayUtcBounds(businessDateStr, cafe.timezone);
 
-  const [countableOrders, cancelledCount, openCount, paidPayments, refunds, waivedPayments] =
+  const [countableOrders, cancelledCount, openCount, paidPayments, refunds, waivedPayments, expSummary, drawerCashOutPaise] =
     await Promise.all([
       prisma.order.findMany({
         where: countableSalesOrderWhere(auth.activeCafeId, businessDate),
@@ -160,11 +201,20 @@ export async function getDashboardReport(
         where: { cafeId: auth.activeCafeId, status: 'WAIVED', createdAt: { gte: startUtc, lt: endUtc } },
         select: { amountPaise: true },
       }),
+      computeExpensesSummary(prisma, auth.activeCafeId, businessDate),
+      computeDrawerCashOutPaise(prisma, auth.activeCafeId, businessDate),
     ]);
 
   const agg = await aggregateCountableSalesOrders(prisma, auth.activeCafeId, countableOrders);
   const paymentSplit = buildPaymentSplit(paidPayments, refunds);
   const totalWaivedPaise = waivedPayments.reduce((sum, p) => sum + p.amountPaise, 0);
+  const financial = buildExpensesAndProfit({
+    totalSalesPaise: agg.totalSalesPaise,
+    totalTaxPaise: agg.totalTaxPaise,
+    refundsPaise: paymentSplit.totalRefundsPaise,
+    waivedPaise: totalWaivedPaise,
+    exp: expSummary,
+  });
 
   // 24 local-hour buckets (exact sum === totalSalesPaise)
   const salesByHour = Array.from({ length: 24 }, (_, hour) => ({
@@ -195,11 +245,14 @@ export async function getDashboardReport(
     openOrderCount: openCount,
     refundsPaise: paymentSplit.totalRefundsPaise,
     waivedPaise: totalWaivedPaise,
+    drawerCashOutPaise,
+    expectedCashInDrawerPaise: paymentSplit.cash.netPaise - drawerCashOutPaise,
     paymentSplit,
     salesByHour,
     topItems: agg.rankedItems.slice(0, 10),
-    expenses: NOT_ADDED_YET,
-    profit: NOT_ADDED_YET,
+    expenses: financial.expenses,
+    profit: financial.profit,
+    expensesByCategory: financial.expensesByCategory,
   };
 }
 
@@ -223,7 +276,7 @@ export async function getMonthlyReport(
   const { startUtc } = getLocalDayUtcBounds(startDateStr, cafe.timezone);
   const { endUtc } = getLocalDayUtcBounds(endDateStr, cafe.timezone);
 
-  const [countableOrders, cancelledCount, openCount, paidPayments, refunds, waivedPayments] =
+  const [countableOrders, cancelledCount, openCount, paidPayments, refunds, waivedPayments, expSummary] =
     await Promise.all([
       prisma.order.findMany({
         where: countableSalesOrderWhere(auth.activeCafeId, { gte: startDate, lte: endDate }),
@@ -255,11 +308,19 @@ export async function getMonthlyReport(
         where: { cafeId: auth.activeCafeId, status: 'WAIVED', createdAt: { gte: startUtc, lt: endUtc } },
         select: { amountPaise: true },
       }),
+      computeExpensesSummary(prisma, auth.activeCafeId, { gte: startDate, lte: endDate }),
     ]);
 
   const agg = await aggregateCountableSalesOrders(prisma, auth.activeCafeId, countableOrders);
   const paymentSplit = buildPaymentSplit(paidPayments, refunds);
   const totalWaivedPaise = waivedPayments.reduce((sum, p) => sum + p.amountPaise, 0);
+  const financial = buildExpensesAndProfit({
+    totalSalesPaise: agg.totalSalesPaise,
+    totalTaxPaise: agg.totalTaxPaise,
+    refundsPaise: paymentSplit.totalRefundsPaise,
+    waivedPaise: totalWaivedPaise,
+    exp: expSummary,
+  });
 
   // Sales by day (matches Day-End totalSalesPaise for EVERY date in the month)
   const dailyMap = new Map<
@@ -329,7 +390,8 @@ export async function getMonthlyReport(
     salesByDay,
     byOrderType,
     bestSellers: agg.rankedItems.slice(0, 20),
-    expenses: NOT_ADDED_YET,
-    profit: NOT_ADDED_YET,
+    expenses: financial.expenses,
+    profit: financial.profit,
+    expensesByCategory: financial.expensesByCategory,
   };
 }

@@ -26,6 +26,7 @@ import {
   aggregateCountableSalesOrders,
   countableSalesOrderWhere,
 } from './sales.js';
+import { computeDrawerCashOutPaise } from '../expenses/expenses.service.js';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -1761,6 +1762,7 @@ async function computeDayEndFigures(
     unclosedOrdersCount,
     unsettledSessionsCount,
     existingClosing,
+    drawerCashOutPaise,
   ] = await Promise.all([
     tx.payment.findMany({
       where: {
@@ -1811,6 +1813,7 @@ async function computeDayEndFigures(
     tx.dayEndClosing.findUnique({
       where: { cafeId_businessDate: { cafeId, businessDate } },
     }),
+    computeDrawerCashOutPaise(tx, cafeId, businessDate),
   ]);
 
   const cashPaid = paidPayments
@@ -1832,7 +1835,7 @@ async function computeDayEndFigures(
     .filter((r) => r.method === 'CARD')
     .reduce((sum, r) => sum + r.amountPaise, 0);
 
-  const expectedCashPaise = cashPaid - cashRefunded;
+  const expectedCashPaise = cashPaid - cashRefunded - drawerCashOutPaise;
   const expectedUpiPaise = upiPaid - upiRefunded;
   const expectedCardPaise = cardPaid - cardRefunded;
   const totalRefundsPaise = cashRefunded + upiRefunded + cardRefunded;
@@ -1850,6 +1853,7 @@ async function computeDayEndFigures(
     cashVariancePaise: existingClosing?.cashVariancePaise ?? null,
     expectedUpiPaise,
     expectedCardPaise,
+    drawerCashOutPaise,
     totalSalesPaise: totalSalesPaise.toString(),
     totalTaxPaise: totalTaxPaise.toString(),
     totalSalesPaiseBigInt: totalSalesPaise,
@@ -1962,6 +1966,7 @@ export async function closeDayEnd(
         cashVariancePaise,
         expectedUpiPaise: figures.expectedUpiPaise,
         expectedCardPaise: figures.expectedCardPaise,
+        drawerCashOutPaise: figures.drawerCashOutPaise,
         totalSalesPaise: figures.totalSalesPaiseBigInt,
         totalTaxPaise: figures.totalTaxPaiseBigInt,
         totalRefundsPaise: figures.totalRefundsPaise,
@@ -1984,6 +1989,7 @@ export async function closeDayEnd(
         cashVariancePaise,
         expectedUpiPaise: figures.expectedUpiPaise,
         expectedCardPaise: figures.expectedCardPaise,
+        drawerCashOutPaise: figures.drawerCashOutPaise,
         totalSalesPaise: figures.totalSalesPaiseBigInt,
         totalTaxPaise: figures.totalTaxPaiseBigInt,
         totalRefundsPaise: figures.totalRefundsPaise,
@@ -2014,6 +2020,7 @@ export async function closeDayEnd(
         cashVariancePaise: saved.cashVariancePaise,
         expectedUpiPaise: saved.expectedUpiPaise,
         expectedCardPaise: saved.expectedCardPaise,
+        drawerCashOutPaise: saved.drawerCashOutPaise,
         unsyncedBillsReportedCount: saved.unsyncedBillsReportedCount,
         unacknowledgedMismatchCount: saved.unacknowledgedMismatchCount,
         unsettledSessionsCount: saved.unsettledSessionsCount,
@@ -2029,6 +2036,7 @@ export async function closeDayEnd(
       cashVariancePaise: saved.cashVariancePaise,
       expectedUpiPaise: saved.expectedUpiPaise,
       expectedCardPaise: saved.expectedCardPaise,
+      drawerCashOutPaise: saved.drawerCashOutPaise,
       totalSalesPaise: saved.totalSalesPaise.toString(),
       totalTaxPaise: saved.totalTaxPaise.toString(),
       totalRefundsPaise: saved.totalRefundsPaise,

@@ -18,6 +18,7 @@ const STATIC_ASSETS: Record<string, { file: string; contentType: string }> = {
   '/test/kitchen': { file: 'kitchen.html', contentType: 'text/html; charset=utf-8' },
   '/test/counter': { file: 'counter.html', contentType: 'text/html; charset=utf-8' },
   '/test/dashboard': { file: 'dashboard.html', contentType: 'text/html; charset=utf-8' },
+  '/test/expenses': { file: 'expenses.html', contentType: 'text/html; charset=utf-8' },
   '/test/setup': { file: 'setup.html', contentType: 'text/html; charset=utf-8' },
   '/test/print': { file: 'print.html', contentType: 'text/html; charset=utf-8' },
   '/test/styles.css': { file: 'styles.css', contentType: 'text/css; charset=utf-8' },
@@ -28,6 +29,7 @@ const STATIC_ASSETS: Record<string, { file: string; contentType: string }> = {
   '/test/kitchen.js': { file: 'kitchen.js', contentType: 'application/javascript; charset=utf-8' },
   '/test/counter.js': { file: 'counter.js', contentType: 'application/javascript; charset=utf-8' },
   '/test/dashboard.js': { file: 'dashboard.js', contentType: 'application/javascript; charset=utf-8' },
+  '/test/expenses.js': { file: 'expenses.js', contentType: 'application/javascript; charset=utf-8' },
   '/test/setup.js': { file: 'setup.js', contentType: 'application/javascript; charset=utf-8' },
   '/test/print.js': { file: 'print.js', contentType: 'application/javascript; charset=utf-8' },
 };

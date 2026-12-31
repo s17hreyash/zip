@@ -7,6 +7,7 @@ import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import type { AuthConfig } from './modules/auth/auth.service.js';
 import { registerBillingRoutes } from './modules/billing/billing.routes.js';
 import { registerCafeRoutes } from './modules/cafes/cafes.routes.js';
+import { registerExpenseRoutes } from './modules/expenses/expenses.routes.js';
 import { registerCustomerRoutes } from './modules/customers/customers.routes.js';
 import type { CustomerAuthConfig } from './modules/customers/customers.service.js';
 import { registerKitchenRoutes } from './modules/kitchen/kitchen.routes.js';
@@ -262,6 +263,10 @@ export async function buildApp(deps: AppDependencies) {
       cookieSecure: deps.cookieSecure ?? false,
     });
     await registerReportRoutes(app, {
+      prisma: deps.prisma,
+      cookieSecure: deps.cookieSecure ?? false,
+    });
+    await registerExpenseRoutes(app, {
       prisma: deps.prisma,
       cookieSecure: deps.cookieSecure ?? false,
     });
