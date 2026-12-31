@@ -168,14 +168,14 @@
       const val = Math.max(0, Number(r.valuePaise || 0));
       const pctWidth = maxVal > 0 ? Math.round((val / maxVal) * 100) : 0;
       const barSvg = svgEl('svg', {
-        viewBox: '0 0 100 8',
+        viewBox: '0 0 100 10',
         preserveAspectRatio: 'none',
         class: 'dash-hbar-svg',
         'aria-hidden': 'true',
       });
-      barSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: 100, height: 8, rx: 4, class: 'dash-hbar-track' }));
+      barSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: 100, height: 10, rx: 0, class: 'dash-hbar-track' }));
       if (pctWidth > 0) {
-        barSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: pctWidth, height: 8, rx: 4, class: 'dash-hbar-fill' }));
+        barSvg.appendChild(svgEl('rect', { x: 0, y: 0, width: pctWidth, height: 10, rx: 0, class: 'dash-hbar-fill' }));
       }
 
       container.appendChild(el('div', { class: 'dash-split-row' }, [

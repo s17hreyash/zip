@@ -150,6 +150,9 @@
     $('appSection').classList.add('hidden');
     $('headerNav').classList.add('hidden');
     $('menuBtn').classList.add('hidden');
+    $('navDashboardLink').classList.add('hidden');
+    $('menuDashboardLink').classList.add('hidden');
+    $('dayEndDashboardLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -1681,6 +1684,10 @@
     $('appSection').classList.remove('hidden');
     $('headerNav').classList.remove('hidden');
     $('menuBtn').classList.remove('hidden');
+    const canViewDash = me.role === 'OWNER' || me.role === 'MANAGER';
+    $('navDashboardLink').classList.toggle('hidden', !canViewDash);
+    $('menuDashboardLink').classList.toggle('hidden', !canViewDash);
+    $('dayEndDashboardLink').classList.toggle('hidden', !canViewDash);
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Sign in to open billing and table service.';
     $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);

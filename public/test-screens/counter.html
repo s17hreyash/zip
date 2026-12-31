@@ -12,6 +12,7 @@
     <nav id="headerNav" class="topbar-nav hidden" aria-label="Billing navigation">
       <button id="navTablesBtn" type="button" class="view-tab active">Tables</button>
       <button id="navOrdersBtn" type="button" class="view-tab">Orders (0)</button>
+      <a id="navDashboardLink" class="nav-link hidden" href="/test/dashboard">Dashboard</a>
     </nav>
     <div class="topbar-spacer"></div>
     <button id="menuBtn" type="button" class="hidden" aria-haspopup="dialog" aria-controls="menuDialog">Menu</button>
@@ -24,7 +25,7 @@
     </div>
     <div class="dialog-body">
       <div id="staffWho" class="topbar-chip"></div>
-      <a class="menu-list-item" href="/test/dashboard">Dashboard</a>
+      <a id="menuDashboardLink" class="menu-list-item hidden" href="/test/dashboard">Dashboard</a>
       <a class="menu-list-item" href="/test/kitchen">Kitchen Queue</a>
       <a class="menu-list-item" href="/test/setup">Cafe Setup</a>
       <button id="menuDayEndBtn" type="button" class="menu-list-item">Day-End Closing</button>
@@ -139,7 +140,10 @@
       <div class="dayend-card">
         <div class="row-between">
           <h2>Day-End Closing</h2>
-          <button id="dayEndBackBtn" type="button" class="link-btn">← Back to Tables</button>
+          <div class="row">
+            <a id="dayEndDashboardLink" class="menu-list-item hidden" href="/test/dashboard">View Dashboard</a>
+            <button id="dayEndBackBtn" type="button" class="link-btn">← Back to Tables</button>
+          </div>
         </div>
         <div class="row">
           <label class="row"><span>Business date</span><input id="dayEndDate" type="date"></label>

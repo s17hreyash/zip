@@ -9,6 +9,7 @@
     isAuthenticated = false;
     $('setupSection').classList.add('hidden');
     $('topbarControls').classList.add('hidden');
+    $('navDashboardLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -57,6 +58,8 @@
     $('loginSection').classList.add('hidden');
     $('setupSection').classList.remove('hidden');
     $('topbarControls').classList.remove('hidden');
+    const canViewDash = Boolean(me && (me.role === 'OWNER' || me.role === 'MANAGER'));
+    $('navDashboardLink').classList.toggle('hidden', !canViewDash);
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Owner or Manager sign-in to configure devices, tables, UPI, and menu.';
     if (me && me.user) {

@@ -49,6 +49,7 @@
     $('controlsSection').classList.add('hidden');
     $('queueSection').classList.add('hidden');
     $('topbarControls').classList.add('hidden');
+    $('navDashboardLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -240,6 +241,8 @@
     $('controlsSection').classList.remove('hidden');
     $('queueSection').classList.remove('hidden');
     $('topbarControls').classList.remove('hidden');
+    const canViewDash = me.role === 'OWNER' || me.role === 'MANAGER';
+    $('navDashboardLink').classList.toggle('hidden', !canViewDash);
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Sign in to view the live kitchen queue.';
     $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);

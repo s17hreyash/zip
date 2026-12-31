@@ -14,8 +14,8 @@ export const VOID_ORDER_STATUSES: OrderStatus[] = ['CANCELLED', 'REJECTED', 'EXP
 /**
  * Single authoritative filter for orders that count as a "sale":
  * - Must NOT be CANCELLED, REJECTED, or EXPIRED
- * - Must be fully PAID or COMPLETED
- * - Counted on its cafe `businessDate` (once per order)
+ * - Must be fully PAID, REFUNDED, or COMPLETED
+ * - Counted on its cafe `businessDate` (once per order); refunds are reported separately
  */
 export function countableSalesOrderWhere(
   cafeId: string,
@@ -25,7 +25,10 @@ export function countableSalesOrderWhere(
     cafeId,
     businessDate,
     orderStatus: { notIn: VOID_ORDER_STATUSES },
-    OR: [{ paymentStatus: 'PAID' }, { orderStatus: 'COMPLETED' }],
+    OR: [
+      { paymentStatus: { in: ['PAID', 'REFUNDED'] } },
+      { orderStatus: 'COMPLETED' },
+    ],
   };
 }
 

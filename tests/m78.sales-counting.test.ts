@@ -385,10 +385,10 @@ describe('Sales-Counting Rule — PAID or COMPLETED (Non-Void) Across Day-End, D
       });
       expect(doRef.statusCode).toBe(201);
 
-      // Expected sales = 20000 (o1 pay-then-Ready) + 15000 (o2 Ready-then-pay) + 30000 (2-round table bill w/ discount) = 65000!
-      // Expected bills = 3 (o1, o2, tableSession)
+      // Expected sales = 20000 (o1 pay-then-Ready) + 15000 (o2 Ready-then-pay) + 30000 (2-round table bill w/ discount) + 20000 (oRef non-void REFUNDED) = 85000!
+      // Expected bills = 4 (o1, o2, tableSession, oRef)
       // oPartial (PARTIALLY_PAID, PREPARING) -> EXCLUDED from sales
-      // oRef (REFUNDED, PREPARING) -> EXCLUDED from sales
+      // Refund is reported separately in refundsPaise (20000) and subtracted from card net!
       const [dayEndRes, dashRes, monthRes] = await Promise.all([
         app.inject({ method: 'GET', url: `/api/v1/staff/day-end/${today}`, cookies: { zip_staff: cookie } }),
         app.inject({ method: 'GET', url: `/api/v1/staff/reports/dashboard?date=${today}`, cookies: { zip_staff: cookie } }),
@@ -399,12 +399,12 @@ describe('Sales-Counting Rule — PAID or COMPLETED (Non-Void) Across Day-End, D
       const dash = dashRes.json().data;
       const mo = monthRes.json().data;
 
-      expect(de.totalSalesPaise).toBe('65000');
-      expect(dash.salesPaise).toBe(65000);
+      expect(de.totalSalesPaise).toBe('85000');
+      expect(dash.salesPaise).toBe(85000);
       expect(dash.salesPaiseString).toBe(de.totalSalesPaise);
-      expect(dash.billCount).toBe(3);
-      expect(mo.salesPaise).toBe(65000);
-      expect(mo.billCount).toBe(3);
+      expect(dash.billCount).toBe(4);
+      expect(mo.salesPaise).toBe(85000);
+      expect(mo.billCount).toBe(4);
 
       // Payment split matches Day-End verbatim
       expect(dash.paymentSplit.cash.netPaise).toBe(de.expectedCashPaise);
@@ -414,9 +414,9 @@ describe('Sales-Counting Rule — PAID or COMPLETED (Non-Void) Across Day-End, D
       expect(dash.refundsPaise).toBe(20000);
 
       // Hourly, daily, and channel sums match exact salesPaise
-      expect((dash.salesByHour as Array<{ salesPaise: number }>).reduce((s, h) => s + h.salesPaise, 0)).toBe(65000);
-      expect((mo.salesByDay as Array<{ salesPaise: number }>).reduce((s, d) => s + d.salesPaise, 0)).toBe(65000);
-      expect((mo.byOrderType as Array<{ salesPaise: number }>).reduce((s, c) => s + c.salesPaise, 0)).toBe(65000);
+      expect((dash.salesByHour as Array<{ salesPaise: number }>).reduce((s, h) => s + h.salesPaise, 0)).toBe(85000);
+      expect((mo.salesByDay as Array<{ salesPaise: number }>).reduce((s, d) => s + d.salesPaise, 0)).toBe(85000);
+      expect((mo.byOrderType as Array<{ salesPaise: number }>).reduce((s, c) => s + c.salesPaise, 0)).toBe(85000);
 
       // 6. Close day-end for yesterday (e.g. closed record with 12345), verify it is NEVER changed by queries/new sales
       const yesterday = '2026-12-30';
