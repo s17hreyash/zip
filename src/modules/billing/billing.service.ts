@@ -22,6 +22,10 @@ import {
   derivePaymentStatus,
   isTerminalVoidOrderStatus,
 } from './payment-status.js';
+import {
+  aggregateCountableSalesOrders,
+  countableSalesOrderWhere,
+} from './sales.js';
 
 type TxClient = Prisma.TransactionClient;
 
@@ -1752,7 +1756,7 @@ async function computeDayEndFigures(
     paidPayments,
     refunds,
     waivedPayments,
-    completedOrders,
+    countableOrders,
     unacknowledgedMismatchCount,
     unclosedOrdersCount,
     unsettledSessionsCount,
@@ -1782,17 +1786,8 @@ async function computeDayEndFigures(
       select: { amountPaise: true },
     }),
     tx.order.findMany({
-      where: {
-        cafeId,
-        businessDate,
-        orderStatus: 'COMPLETED',
-      },
-      select: {
-        id: true,
-        tableSessionId: true,
-        totalPaise: true,
-        taxTotalPaise: true,
-      },
+      where: countableSalesOrderWhere(cafeId, businessDate),
+      include: { items: true },
     }),
     tx.priceMismatchFlag.count({
       where: { cafeId, acknowledgedAt: null },
@@ -1842,48 +1837,10 @@ async function computeDayEndFigures(
   const expectedCardPaise = cardPaid - cardRefunded;
   const totalRefundsPaise = cashRefunded + upiRefunded + cardRefunded;
   const totalWaivedPaise = waivedPayments.reduce((sum, p) => sum + p.amountPaise, 0);
-  const standaloneCompleted = completedOrders.filter((o) => o.tableSessionId === null);
-  let totalSalesPaise = standaloneCompleted.reduce((sum, o) => sum + BigInt(o.totalPaise), 0n);
-  let totalTaxPaise = standaloneCompleted.reduce((sum, o) => sum + BigInt(o.taxTotalPaise), 0n);
 
-  const sessionIds = [
-    ...new Set(
-      completedOrders.map((o) => o.tableSessionId).filter((id): id is string => id !== null),
-    ),
-  ];
-  if (sessionIds.length > 0) {
-    const completedIdsSet = new Set(completedOrders.map((o) => o.id));
-    const sessions = await tx.tableSession.findMany({
-      where: { cafeId, id: { in: sessionIds } },
-      include: { orders: { include: { items: true } } },
-    });
-    for (const s of sessions) {
-      const completedInSession = s.orders.filter((o) => completedIdsSet.has(o.id));
-      if (completedInSession.length === 0) continue;
-      const completedSubtotal = completedInSession.reduce(
-        (sum, o) =>
-          sum +
-          o.items.reduce(
-            (isum, i) =>
-              isum +
-              (i.unitPricePaiseSnapshot + i.modifiersTotalPaise) * Math.max(0, i.quantity - i.removedQuantity),
-            0,
-          ),
-        0,
-      );
-      const effectiveDiscountValue =
-        s.discountType === 'FLAT_PAISE'
-          ? Math.min(s.discountValue ?? 0, completedSubtotal)
-          : (s.discountValue ?? 0);
-      const totals = computeTableSessionTotals({
-        discountType: s.discountType,
-        discountValue: effectiveDiscountValue,
-        orders: completedInSession,
-      });
-      totalSalesPaise += BigInt(totals.totalPaise);
-      totalTaxPaise += BigInt(totals.taxTotalPaise);
-    }
-  }
+  const salesAgg = await aggregateCountableSalesOrders(tx, cafeId, countableOrders);
+  const totalSalesPaise = salesAgg.totalSalesPaise;
+  const totalTaxPaise = salesAgg.totalTaxPaise;
 
   return {
     businessDate: businessDateStr,

@@ -213,8 +213,8 @@
     if (!$('todayDateInput').value) $('todayDateInput').value = d.businessDate;
 
     renderKpiGrid($('todayKpis'), [
-      { label: 'Sales', value: formatPaise(d.salesPaise), sub: `${d.completedOrderCount} completed order${d.completedOrderCount === 1 ? '' : 's'}` },
-      { label: 'Bills', value: String(d.billCount), sub: d.cancelledOrderCount > 0 ? `${d.cancelledOrderCount} cancelled excluded` : 'Completed bills' },
+      { label: 'Sales', value: formatPaise(d.salesPaise), sub: `${d.completedOrderCount} paid/completed order${d.completedOrderCount === 1 ? '' : 's'}` },
+      { label: 'Bills', value: String(d.billCount), sub: d.cancelledOrderCount > 0 ? `${d.cancelledOrderCount} cancelled excluded` : 'Paid or completed bills' },
       { label: 'Average bill', value: formatPaise(d.averageBillPaise), sub: d.discountPaise > 0 ? `After ${formatPaise(d.discountPaise)} discount` : 'Net of discounts' },
       { label: 'Tax (GST)', value: formatPaise(d.taxPaise), sub: 'Included in sales' },
       { label: 'Refunds', value: formatPaise(d.refundsPaise), sub: 'Shown separately' },
@@ -254,8 +254,8 @@
 
   function renderMonthly(d) {
     renderKpiGrid($('monthKpis'), [
-      { label: 'Monthly sales', value: formatPaise(d.salesPaise), sub: `${d.completedOrderCount} completed order${d.completedOrderCount === 1 ? '' : 's'}` },
-      { label: 'Bills', value: String(d.billCount), sub: d.cancelledOrderCount > 0 ? `${d.cancelledOrderCount} cancelled excluded` : 'Completed bills' },
+      { label: 'Monthly sales', value: formatPaise(d.salesPaise), sub: `${d.completedOrderCount} paid/completed order${d.completedOrderCount === 1 ? '' : 's'}` },
+      { label: 'Bills', value: String(d.billCount), sub: d.cancelledOrderCount > 0 ? `${d.cancelledOrderCount} cancelled excluded` : 'Paid or completed bills' },
       { label: 'Average bill', value: formatPaise(d.averageBillPaise), sub: d.discountPaise > 0 ? `After ${formatPaise(d.discountPaise)} discount` : 'Net of discounts' },
       { label: 'Tax (GST)', value: formatPaise(d.taxPaise), sub: 'Included in sales' },
       { label: 'Refunds', value: formatPaise(d.refundsPaise), sub: 'Shown separately' },
