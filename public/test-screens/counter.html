@@ -105,40 +105,56 @@
 
     <!-- 3. Orders Queue Screen -->
     <section id="ordersScreen" class="tab-pane-scroll hidden" aria-label="Orders queue">
-      <div class="row-between">
-        <h2>Active Orders Queue</h2>
-        <button id="ordersBackBtn" type="button" class="link-btn">← Back to Tables</button>
+      <div id="ordersInner" class="pane-inner stack">
+        <div class="dash-header">
+          <h1>Active Orders Queue</h1>
+          <div class="pane-header-actions">
+            <button id="ordersBackBtn" type="button" class="link-btn">← Back to Tables</button>
+          </div>
+        </div>
+        <div id="ordersBox" class="orders-grid"></div>
       </div>
-      <div id="ordersBox" class="orders-grid"></div>
     </section>
 
     <!-- 4. Day-End Closing Screen (via Menu) -->
     <section id="dayEndScreen" class="tab-pane-scroll hidden" aria-label="Day-end closing">
-      <div class="dayend-card">
-        <div class="row-between">
-          <h2>Day-End Closing</h2>
-          <div class="row">
-            <a id="dayEndDashboardLink" class="menu-list-item hidden" href="/test/dashboard">View Dashboard</a>
+      <div class="pane-inner stack">
+        <div class="dash-header">
+          <h1>Day-End Closing</h1>
+          <div class="pane-header-actions">
             <button id="dayEndBackBtn" type="button" class="link-btn">← Back to Tables</button>
+            <a id="dayEndDashboardLink" class="menu-list-item pane-inline-link hidden" href="/test/dashboard">View Dashboard</a>
           </div>
         </div>
-        <div class="row">
-          <label class="row"><span>Business date</span><input id="dayEndDate" type="date"></label>
-          <button id="previewDayEndBtn" type="button" class="secondary">Preview Totals</button>
-        </div>
-        <div id="dayEndPreviewBox" class="muted">Click Preview Totals to check expected cash, UPI, card, tax, and open items.</div>
-        <div class="grid-2">
-          <label class="login-field">
-            <span>Counted cash (Rs)</span>
-            <input id="countedCashRs" type="number" step="0.01" min="0" value="0">
+
+        <div class="card dash-toolbar">
+          <label class="dash-picker">
+            <span>Business date</span>
+            <input id="dayEndDate" type="date">
           </label>
-          <label class="login-field">
-            <span>Override reason (only if blocked)</span>
-            <input id="overrideReason" type="text" placeholder="Optional reason">
-          </label>
+          <button id="previewDayEndBtn" type="button" class="primary">Preview Totals</button>
         </div>
-        <div class="row">
-          <button id="closeDayEndBtn" type="button" class="primary big">Close Day-End</button>
+
+        <div class="card stack-sm">
+          <h2>Preview totals</h2>
+          <div id="dayEndPreviewBox" class="muted">Click Preview Totals to check expected cash, UPI, card, drawer cash out, refunds, tax, and open items.</div>
+        </div>
+
+        <div class="card stack">
+          <h2>Close day-end</h2>
+          <div class="grid-2">
+            <label class="login-field">
+              <span>Counted cash (Rs)</span>
+              <input id="countedCashRs" type="number" step="0.01" min="0" value="0">
+            </label>
+            <label class="login-field">
+              <span>Override reason (only if blocked)</span>
+              <input id="overrideReason" type="text" placeholder="Optional reason">
+            </label>
+          </div>
+          <div class="row">
+            <button id="closeDayEndBtn" type="button" class="primary big">Close Day-End</button>
+          </div>
         </div>
       </div>
     </section>

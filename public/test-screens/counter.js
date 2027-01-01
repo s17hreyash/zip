@@ -1631,7 +1631,7 @@
         doneGrid,
       ]);
       details.open = wasDoneOpen;
-      $('ordersScreen').appendChild(details);
+      $('ordersInner').appendChild(details);
     }
   }
 
@@ -1770,22 +1770,22 @@
     const d = await api(`/api/v1/staff/day-end/${encodeURIComponent($('dayEndDate').value)}`);
     const box = $('dayEndPreviewBox');
     clear(box);
-    box.className = 'kpi-grid';
+    box.className = 'dash-kpi-grid';
     const addKpi = (label, value) => {
       box.appendChild(el('div', { class: 'kpi-box' }, [
         el('div', { class: 'kpi-label', text: label }),
         el('div', { class: 'kpi-value', text: value }),
       ]));
     };
-    addKpi('Status', d.status);
-    addKpi('Total sales', formatPaise(d.totalSalesPaise));
-    addKpi('Tax', formatPaise(d.totalTaxPaise));
     addKpi('Expected cash', formatPaise(d.expectedCashPaise));
     addKpi('Expected UPI', formatPaise(d.expectedUpiPaise));
     addKpi('Expected card', formatPaise(d.expectedCardPaise));
     addKpi('Drawer cash out', formatPaise(d.drawerCashOutPaise || 0));
+    addKpi('Total sales', formatPaise(d.totalSalesPaise));
+    addKpi('Tax', formatPaise(d.totalTaxPaise));
     addKpi('Refunds', formatPaise(d.totalRefundsPaise));
     addKpi('Waived', formatPaise(d.totalWaivedPaise));
+    addKpi('Status', d.status);
     addKpi('Open orders', String(d.unclosedOrdersCount));
     addKpi('Unsettled bills', String(d.unsettledSessionsCount));
     addKpi('Unacked mismatches', String(d.unacknowledgedMismatchCount));
