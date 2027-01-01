@@ -1,3 +1,4 @@
+import { pbkdf2Sync, randomBytes } from 'node:crypto';
 import type { PrismaClient, StaffRole } from '@prisma/client';
 import {
   generateOpaqueToken,
@@ -847,4 +848,288 @@ export async function confirmPasswordReset(
       'This user belongs to another cafe. Use operator recovery or verified self-service reset instead.',
     );
   }
+}
+
+export const OFFLINE_PIN_LENGTH = 6;
+export const OFFLINE_PIN_ALGORITHM = 'PBKDF2-SHA256';
+export const OFFLINE_PIN_ITERATIONS = 210000;
+const OFFLINE_PIN_KEY_LEN = 32;
+
+function deriveOfflinePinVerifier(pin: string, saltHex: string): string {
+  return pbkdf2Sync(
+    pin,
+    Buffer.from(saltHex, 'hex'),
+    OFFLINE_PIN_ITERATIONS,
+    OFFLINE_PIN_KEY_LEN,
+    'sha256',
+  ).toString('hex');
+}
+
+/**
+ * Sets or rotates the signed-in staff member's 6-digit offline unlock PIN
+ * for their active cafe.
+ *
+ * SECURITY:
+ * - Stored server-side as both an Argon2id hash (offlinePinHash) and a salted
+ *   PBKDF2-SHA256 verifier (offlinePinSalt + offlinePinVerifier) for offline
+ *   WebCrypto verification. Raw PIN is never stored, returned, or logged.
+ * - Offline PIN is strictly separate from user.passwordHash and must NEVER
+ *   grant online login.
+ */
+export async function setMyOfflinePin(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  pin: string,
+) {
+  if (!/^\d{6}$/.test(pin)) {
+    throw new AppError(400, 'VALIDATION_ERROR', 'Offline PIN must be exactly 6 digits.');
+  }
+
+  const offlinePinHash = await hashPassword(pin);
+  const offlinePinSalt = randomBytes(16).toString('hex');
+  const offlinePinVerifier = deriveOfflinePinVerifier(pin, offlinePinSalt);
+
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.cafeMembership.findUnique({
+      where: {
+        cafeId_userId: {
+          cafeId: auth.activeCafeId,
+          userId: auth.userId,
+        },
+      },
+    });
+
+    if (!existing || !existing.isActive || existing.status !== 'ACTIVE') {
+      throw new AppError(404, 'NOT_FOUND', 'Active cafe membership not found.');
+    }
+
+    const updated = await tx.cafeMembership.update({
+      where: { id: existing.id },
+      data: {
+        offlinePinEnabled: true,
+        offlinePinHash,
+        offlinePinSalt,
+        offlinePinVerifier,
+        pinVersion: { increment: 1 },
+        pinLockedOfflineUntilReset: false,
+      },
+      select: {
+        offlinePinEnabled: true,
+        pinVersion: true,
+      },
+    });
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'staff.offline_pin_set',
+      entityType: 'cafe_membership',
+      entityId: existing.id,
+      metadata: {
+        pinVersion: updated.pinVersion,
+        pinLength: OFFLINE_PIN_LENGTH,
+      },
+    });
+
+    return {
+      offlinePinEnabled: updated.offlinePinEnabled,
+      pinVersion: updated.pinVersion,
+      pinLength: OFFLINE_PIN_LENGTH,
+    };
+  });
+}
+
+/**
+ * Resets an offline-locked staff member's PIN lockout flag so they appear
+ * again in device sync-auth bundles. Owner or Manager only, same cafe only.
+ */
+export async function resetMemberOfflinePinLock(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  targetUserId: string,
+) {
+  if (auth.role !== 'OWNER' && auth.role !== 'MANAGER') {
+    throw new AppError(403, 'FORBIDDEN', 'Only an Owner or Manager can reset an offline PIN lock.');
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const existing = await tx.cafeMembership.findUnique({
+      where: {
+        cafeId_userId: {
+          cafeId: auth.activeCafeId,
+          userId: targetUserId,
+        },
+      },
+    });
+
+    if (!existing || !existing.isActive || existing.status !== 'ACTIVE') {
+      throw new AppError(404, 'NOT_FOUND', 'Staff member not found in this cafe.');
+    }
+
+    const updated = await tx.cafeMembership.update({
+      where: { id: existing.id },
+      data: {
+        pinLockedOfflineUntilReset: false,
+        pinVersion: { increment: 1 },
+      },
+      select: {
+        userId: true,
+        pinLockedOfflineUntilReset: true,
+        pinVersion: true,
+      },
+    });
+
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      action: 'staff.offline_pin_lock_reset',
+      entityType: 'cafe_membership',
+      entityId: existing.id,
+      metadata: {
+        targetUserId,
+        pinVersion: updated.pinVersion,
+      },
+    });
+
+    return {
+      userId: updated.userId,
+      pinLockedOfflineUntilReset: updated.pinLockedOfflineUntilReset,
+      pinVersion: updated.pinVersion,
+    };
+  });
+}
+
+export interface SyncDeviceAuthCachedUser {
+  userId: string;
+  pinVersion: number;
+}
+
+/**
+ * Returns the offline PIN verification bundle for a physical billing device,
+ * strictly scoped to auth.activeCafeId. Never returns raw PINs, Argon2id
+ * hashes, or online password hashes.
+ */
+export async function syncDeviceOfflineAuth(
+  prisma: PrismaClient,
+  auth: StaffAuthContext,
+  deviceId: string,
+  cachedUsers: SyncDeviceAuthCachedUser[] = [],
+) {
+  const device = await prisma.device.findFirst({
+    where: {
+      id: deviceId,
+      cafeId: auth.activeCafeId,
+    },
+  });
+
+  if (!device) {
+    throw new AppError(404, 'NOT_FOUND', 'Device not found in this cafe.');
+  }
+
+  if (device.status === 'REVOKED' || device.revokedAt !== null) {
+    throw new AppError(
+      403,
+      'DEVICE_REVOKED',
+      'This device has been revoked. Wipe cached offline auth data.',
+      { wipeOfflineAuth: true },
+    );
+  }
+
+  if (device.isVirtualOnline) {
+    throw new AppError(
+      400,
+      'VIRTUAL_DEVICE_NOT_ALLOWED',
+      'Offline auth sync is only allowed for physical cafe devices.',
+    );
+  }
+
+  const now = new Date();
+  const [settings, memberships] = await Promise.all([
+    prisma.cafeSettings.findUnique({
+      where: { cafeId: auth.activeCafeId },
+      select: {
+        offlinePinWindowHours: true,
+        offlineIdleLockMin: true,
+      },
+    }),
+    prisma.cafeMembership.findMany({
+      where: {
+        cafeId: auth.activeCafeId,
+        status: 'ACTIVE',
+        isActive: true,
+        offlinePinEnabled: true,
+        pinLockedOfflineUntilReset: false,
+        offlinePinSalt: { not: null },
+        offlinePinVerifier: { not: null },
+        user: { isActive: true },
+      },
+      include: {
+        user: {
+          select: {
+            id: true,
+            fullName: true,
+          },
+        },
+      },
+      orderBy: { createdAt: 'asc' },
+    }),
+  ]);
+
+  const offlinePinWindowHours = settings?.offlinePinWindowHours ?? 72;
+  const offlineIdleLockMin = settings?.offlineIdleLockMin ?? 15;
+  const offlineAuthExpiresAt = new Date(now.getTime() + offlinePinWindowHours * 3600 * 1000);
+
+  const staff = memberships.map((m) => ({
+    userId: m.userId,
+    fullName: m.user.fullName,
+    role: m.role,
+    pinVersion: m.pinVersion,
+    pinSalt: m.offlinePinSalt!,
+    pinVerifier: m.offlinePinVerifier!,
+  }));
+
+  const eligibleUserIds = new Set(staff.map((s) => s.userId));
+  const removedUserIds = Array.from(
+    new Set(cachedUsers.map((c) => c.userId).filter((id) => !eligibleUserIds.has(id))),
+  );
+
+  await prisma.$transaction(async (tx) => {
+    await tx.device.update({
+      where: { id: device.id },
+      data: { lastAuthSyncAt: now },
+    });
+    await writeAuditLog(tx, {
+      cafeId: auth.activeCafeId,
+      actorUserId: auth.userId,
+      actorRole: auth.role,
+      deviceId: device.id,
+      action: 'device.auth_synced',
+      entityType: 'device',
+      entityId: device.id,
+      metadata: {
+        staffCount: staff.length,
+        removedCount: removedUserIds.length,
+        offlinePinWindowHours,
+        offlineIdleLockMin,
+        offlineAuthExpiresAt: offlineAuthExpiresAt.toISOString(),
+      },
+    });
+  });
+
+  return {
+    cafeId: auth.activeCafeId,
+    deviceId: device.id,
+    deviceCode: device.deviceCode,
+    syncedAt: now.toISOString(),
+    offlineAuthExpiresAt: offlineAuthExpiresAt.toISOString(),
+    offlinePinWindowHours,
+    offlineIdleLockMin,
+    pinLength: OFFLINE_PIN_LENGTH,
+    pinAlgorithm: OFFLINE_PIN_ALGORITHM,
+    pinIterations: OFFLINE_PIN_ITERATIONS,
+    staff,
+    removedUserIds,
+  };
 }

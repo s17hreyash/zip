@@ -411,6 +411,8 @@ model CafeMembership {
   permissionsJson            Json             @default("{}") @map("permissions_json")
   offlinePinEnabled          Boolean          @default(false) @map("offline_pin_enabled")
   offlinePinHash             String?          @map("offline_pin_hash")
+  offlinePinSalt             String?          @map("offline_pin_salt")
+  offlinePinVerifier         String?          @map("offline_pin_verifier")
   pinVersion                 Int              @default(1) @map("pin_version")
   pinLockedOfflineUntilReset Boolean          @default(false) @map("pin_locked_offline_until_reset")
   isActive                   Boolean          @default(true) @map("is_active")

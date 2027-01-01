@@ -16,12 +16,14 @@
    - Sessions use **256-bit cryptographically random opaque tokens** stored **SHA-256 hashed** in `staff_sessions`.
    - Delivered via `__Host-zip_staff` cookie (`HttpOnly`, `Secure`, `SameSite=Lax`, `Path=/`). **Never stored in `localStorage`.**
    - Instant server-side revocation on logout, password change, role change, or deactivation.
-2. **Offline staff PIN unlock (registered devices only):**
-   - Requires prior online registration & Owner/Manager sign-in.
-   - Server stores `offline_pin_hash` (Argon2id) + `pin_version`; device IndexedDB stores **only** the minimal verifier + `permissions_snapshot` + `offline_auth_expires_at` (default 72h, configurable). **Zero plaintext PINs, passwords, session tokens, or customer phone lists stored locally.**
+2. **Offline staff PIN unlock (registered devices only — 6 digits):**
+   - Requires prior online registration & Owner/Manager sign-in. **An offline PIN MUST NEVER grant online access** (online routes accept only a password-authenticated `__Host-zip_staff` session cookie).
+   - Server stores `offline_pin_hash` (Argon2id) + `pin_version` + salted **PBKDF2-SHA256** offline verifier; device IndexedDB stores **only** the minimal PBKDF2 verifier + `permissions_snapshot` + `offline_auth_expires_at` (default 72h, idle lock 15 min). **Zero plaintext PINs, passwords, session tokens, or customer phone numbers stored locally.**
    - Escalating lockout: `5` fails → `5m`, `10` fails → `15m`, `15` fails → **locked until online Manager/Owner reset**.
    - Backward clock jump >5 min forces online login before further offline unlocks.
+   - **Honest limitation:** Browser-side lockouts cannot stop someone with direct access to browser dev tools or IndexedDB files from clearing lockout counters or attacking the local verifier offline. Physical device security, prompt device revocation, and PIN rotation remain essential.
    - Reconnect calls `sync-auth` first: revoked users/bumped `pin_version`s are purged immediately; bills legitimately issued before revocation are flagged `created_by_revoked_staff = true` for Owner audit.
+   - Offline discounts require an **Owner or Manager PIN**; offline payments support Cash, UPI (with `"money arrived"` tick), and Card (with approval tick).
 3. **Customer authentication (zero-login browse + WhatsApp OTP):**
    - Public menu browsing requires **no auth** and returns **zero PII**.
    - Self-service checkout requires WhatsApp OTP verification → separate `__Host-zip_customer` cookie scoped strictly to `(cafe_id, customer_id)`.

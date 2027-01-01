@@ -15,8 +15,11 @@ import {
   listPendingInvitations,
   loginStaff,
   logoutStaff,
+  resetMemberOfflinePinLock,
   respondToInvitation,
+  setMyOfflinePin,
   switchStaffCafe,
+  syncDeviceOfflineAuth,
   updateCafeMember,
   type AuthConfig,
 } from './auth.service.js';
@@ -62,6 +65,28 @@ const confirmResetSchema = z
   .object({
     token: z.string().min(20).max(200),
     newPassword: z.string().min(10, 'Password must be at least 10 characters').max(200),
+  })
+  .strict();
+
+const offlinePinSchema = z
+  .object({
+    pin: z.string().regex(/^\d{6}$/, 'Offline PIN must be exactly 6 digits.'),
+  })
+  .strict();
+
+const syncDeviceAuthSchema = z
+  .object({
+    cachedUsers: z
+      .array(
+        z
+          .object({
+            userId: z.string().uuid(),
+            pinVersion: z.number().int().min(1),
+          })
+          .strict(),
+      )
+      .max(200)
+      .optional(),
   })
   .strict();
 
@@ -394,6 +419,71 @@ export async function registerAuthRoutes(
       );
       return reply.code(200).send({
         data: { logs },
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  // M8.1: Offline 6-digit staff PIN setup, lock reset, and device sync-auth
+  app.post(
+    '/api/v1/staff/me/offline-pin',
+    {
+      preHandler: [requireStaffAuth],
+      config: { rateLimit: { max: 10, timeWindow: '1 minute' } },
+    },
+    async (req, reply) => {
+      const parsed = offlinePinSchema.safeParse(req.body);
+      if (!parsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Offline PIN must be exactly 6 digits.');
+      }
+      const result = await setMyOfflinePin(deps.prisma, req.staffAuth!, parsed.data.pin);
+      return reply.code(200).send({
+        data: result,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/memberships/:userId/reset-pin-lock',
+    { preHandler: [requireStaffAuth] },
+    async (req, reply) => {
+      const paramsParsed = z.object({ userId: z.string().uuid() }).safeParse(req.params);
+      if (!paramsParsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid userId.');
+      }
+      const result = await resetMemberOfflinePinLock(
+        deps.prisma,
+        req.staffAuth!,
+        paramsParsed.data.userId,
+      );
+      return reply.code(200).send({
+        data: result,
+        meta: { requestId: req.id },
+      });
+    },
+  );
+
+  app.post(
+    '/api/v1/staff/devices/:deviceId/sync-auth',
+    {
+      preHandler: [requireStaffAuth],
+      config: { rateLimit: { max: 30, timeWindow: '1 minute' } },
+    },
+    async (req, reply) => {
+      const paramsParsed = z.object({ deviceId: z.string().uuid() }).safeParse(req.params);
+      const bodyParsed = syncDeviceAuthSchema.safeParse(req.body ?? {});
+      if (!paramsParsed.success || !bodyParsed.success) {
+        throw new AppError(400, 'VALIDATION_ERROR', 'Invalid sync-auth request.');
+      }
+      const result = await syncDeviceOfflineAuth(
+        deps.prisma,
+        req.staffAuth!,
+        paramsParsed.data.deviceId,
+        bodyParsed.data.cachedUsers ?? [],
+      );
+      return reply.code(200).send({
+        data: result,
         meta: { requestId: req.id },
       });
     },

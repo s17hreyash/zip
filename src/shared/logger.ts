@@ -8,6 +8,7 @@ const SENSITIVE_KEY_PATTERNS: RegExp[] = [
   /otphash|otp_hash/i,
   /^pin$/i,
   /offlinepin|offline_pin|pinhash|pin_hash/i,
+  /pinsalt|pin_salt|pinverifier|pin_verifier/i,
   /password/i,
   /token/i,
   /upireference|upi_reference/i,

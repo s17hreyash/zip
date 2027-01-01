@@ -89,6 +89,20 @@
           <button id="publishMenuBtn" type="button" class="big primary">Publish Menu</button>
         </div>
       </section>
+
+      <section class="panel stack">
+        <h2>5. Offline 6-Digit PIN</h2>
+        <p class="muted">Used only to unlock a synced billing device offline. Never works for online sign-in.</p>
+        <div class="row">
+          <input id="offlinePinInput" type="password" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="new-password" placeholder="6-digit PIN" aria-label="6-digit offline PIN">
+          <button id="saveOfflinePinBtn" type="button" class="primary">Save Offline PIN</button>
+        </div>
+        <div class="row">
+          <select id="syncAuthDeviceSelect" aria-label="Device to sync offline auth"></select>
+          <button id="syncAuthBtn" type="button" class="secondary">Sync Auth to Device</button>
+        </div>
+        <div id="syncAuthInfo" class="muted"></div>
+      </section>
     </div>
   </main>
 

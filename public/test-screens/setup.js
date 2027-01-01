@@ -1,7 +1,8 @@
 /* .ZIP Setup Screen. Strictly textContent, CSP-safe, 401 session-expired handling (keeps unsent inputs). */
 (function () {
-  const { el, clear, api, onUnauthorized, showStatus, initStaffNav } = window.ZipTest;
+  const { el, clear, api, onUnauthorized, showStatus, initStaffNav, populatePhysicalDevices, saveSelectedDevice } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
+  const DEVICE_STORAGE_KEY = 'zip_setup_sync_device_id';
   let currentCafeSlug = '';
   let isAuthenticated = false;
 
@@ -46,6 +47,7 @@
     for (const d of (devs.devices || []).filter((x) => !x.isVirtualOnline)) {
       devBox.appendChild(el('div', { class: 'setup-list-item', text: `${d.label} (${d.deviceCode}) — ${d.status === 'ACTIVE' ? 'Active' : 'Revoked'}` }));
     }
+    populatePhysicalDevices($('syncAuthDeviceSelect'), devs.devices || [], DEVICE_STORAGE_KEY);
 
     const tblBox = $('tblList');
     clear(tblBox);
@@ -195,6 +197,61 @@
     } catch (e) {
       if (e && e.status === 401 && isAuthenticated) return;
       showStatus($('status'), e.message, 'err');
+    }
+  });
+
+  $('syncAuthDeviceSelect').addEventListener('change', () => {
+    saveSelectedDevice(DEVICE_STORAGE_KEY, $('syncAuthDeviceSelect').value);
+  });
+
+  $('saveOfflinePinBtn').addEventListener('click', async () => {
+    const input = $('offlinePinInput');
+    const pin = input.value.trim();
+    if (!/^\d{6}$/.test(pin)) {
+      showStatus($('status'), 'Enter exactly 6 digits for the offline PIN.', 'err');
+      return;
+    }
+    const btn = $('saveOfflinePinBtn');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const res = await api('/api/v1/staff/me/offline-pin', {
+        method: 'POST',
+        body: { pin },
+      });
+      input.value = '';
+      showStatus($('status'), `Offline 6-digit PIN saved (version ${res.pinVersion}).`, 'ok');
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('syncAuthBtn').addEventListener('click', async () => {
+    const deviceId = $('syncAuthDeviceSelect').value;
+    if (!deviceId) {
+      showStatus($('status'), 'Register a physical device first.', 'err');
+      return;
+    }
+    const btn = $('syncAuthBtn');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/v1/staff/devices/${encodeURIComponent(deviceId)}/sync-auth`, {
+        method: 'POST',
+        body: {},
+      });
+      const count = Array.isArray(res.staff) ? res.staff.length : 0;
+      const exp = res.offlineAuthExpiresAt ? new Date(res.offlineAuthExpiresAt).toLocaleString() : '';
+      $('syncAuthInfo').textContent = `Synced ${count} staff PIN(s) to ${res.deviceCode}. Window: ${res.offlinePinWindowHours}h, idle lock: ${res.offlineIdleLockMin}m. Expires ${exp}.`;
+      showStatus($('status'), `Offline auth synced (${count} staff).`, 'ok');
+    } catch (e) {
+      if (e && e.status === 401 && isAuthenticated) return;
+      showStatus($('status'), e.message, 'err');
+    } finally {
+      btn.disabled = false;
     }
   });
 

@@ -134,8 +134,10 @@ Staff and customers use **separate authentication surfaces and cookie names** so
 When internet drops on a cafe's billing device, staff must still be able to switch users or unlock the POS **without** an online password check.
 
 1. **Prerequisite (online enrollment):** Only a **previously registered device** (`devices.id`) where an **Owner/Manager signed in online** and synced authorized staff verifiers can use offline PIN unlock. A brand-new or logged-out browser **cannot** unlock offline.
-2. **Per-staff PIN (4–6 digits, configurable per cafe):**
-   - Set by each staff member (or assigned initially by Owner/Manager) online; stored server-side as an **Argon2id hash** with a `pin_version` counter.
+2. **Per-staff PIN (6 digits — founder decision 2027-01-02):**
+   - Set by each staff member online (`POST /staff/me/offline-pin`); validated strictly as **`^\d{6}$`** (6 numeric digits).
+   - Stored server-side as an **Argon2id hash** (`offline_pin_hash`) with a `pin_version` counter, plus a **salted PBKDF2-SHA256 browser verifier** (`offline_pin_salt` + `offline_pin_verifier_hash`) synced only to registered devices so offline unlock requires no WASM download.
+   - **An offline PIN MUST NEVER grant online access** — no online login endpoint accepts a PIN. All online API calls still require a password-authenticated `__Host-zip_staff` session cookie.
    - Only staff with active `cafe_memberships` for **that specific cafe** and `offline_pin_enabled = true` are synced to that device.
 3. **What is stored locally (IndexedDB — strictly minimal):**
    - `cafe_id`, `device_id`, `device_code`
@@ -151,6 +153,7 @@ When internet drops on a cafe's billing device, staff must still be able to swit
    - **10 consecutive wrong attempts** → **15-minute lockout**.
    - **15 consecutive wrong attempts** → **staff profile locked offline** until online reset by Manager/Owner.
    - Every failed/locked attempt is logged locally in an outbox event and pushed to `audit_logs` on reconnect.
+   - **Honest security limit:** Local lockouts, expiry timers, and clock guards run inside the browser. They **cannot stop someone who has direct physical/developer-tool access to the browser storage or IndexedDB files** from resetting local counters or attempting offline guesses against the PBKDF2-SHA256 verifier (high iterations slow guessing but cannot eliminate it). Prompt device revocation, PIN resets, and physical device security remain essential.
 6. **Revocation on reconnect:**
    - The instant connectivity returns (before resuming online ordering), the device runs `POST /staff/devices/:id/sync-auth` sending its cached `staff_user_id + pin_version` list.
    - The server removes any deactivated/terminated staff member, updates changed roles/permissions, invalidates bumped `pin_version` hashes, and marks the device revoked if `devices.status = 'REVOKED'` (immediately wiping cached PIN verifiers — **after** warning/preserving any unsynced bills per §8.4!).

@@ -181,15 +181,28 @@ flowchart LR
 
 ### **Phase (c) — Offline Billing, Printing, GST, Hosting & Real WhatsApp**
 
-#### **M8 — Offline Counter Billing, PIN Unlock & Sync Reconciliation *(Planned)***
+#### **M8 — Offline Counter & Dine-In Billing, Kitchen Tickets, Sync & PIN Unlock *(2027-01-02 Plan)***
 - **Depends on:** M6, M7.9.
-- **Scope:** Device offline PIN enrollment + `sync-auth` revocation + clock-tamper guard; PWA IndexedDB menu snapshot + outbox + per-device monotonic invoice series + `navigator.storage.persist()` + unsynced count badge + logout/`beforeunload` warnings; `POST /staff/offline-sync/bills` (idempotent, **never rejects unknown menu version**, creates `price_mismatch_flags`), Manager mismatch acknowledgement.
-- **Runnable Acceptance Tests:**
-  - Disconnect network on POS: unlock with cached staff PIN; 5/10/15 wrong PINs trigger escalating lockout; winding device clock backward >5 min forces online login.
-  - Create 3 counter bills offline across two simulated devices (`D1`, `D2`): zero collisions on `order_number` (`D1-001` vs `D2-001`) or `invoice_number` (`A1D1/...` vs `A1D2/...`).
-  - Upload same offline batch twice → `billsDeduped = 3`, zero duplicate orders or invoices.
-  - Upload offline bill with `clientMenuVersionId = null` → bill **saved (`200`)** and flagged `UNKNOWN_MENU_VERSION`.
-  - Revoking a staff member online while offline bills exist → reconnect removes PIN verifier AND flags offline bill `created_by_revoked_staff = true`.
+- **Founder Decisions (2027-01-02):**
+  1. **Dine-in tables work offline on the same billing device** (new tables, already-open tables, rounds, KOTs, bill, payment) as its own testable step (**`M8.5b`**).
+  2. **Offline payments:** Cash, **UPI with `"money arrived"` tick**, and **Card with `"Card payment approved"` tick** (zero card details stored).
+  3. **Offline PIN:** **6 digits**, **72-hour window**, **15-minute idle lock**. Local lockouts cannot stop someone with direct access to browser dev tools/storage (documented honestly). **An offline PIN must NEVER grant online access.**
+  4. **No customer phone numbers offline** (walk-in phone capture disabled while offline).
+  5. **Offline discounts require an Owner or Manager PIN** (only `OWNER`/`MANAGER` verifiers can authorize discounts offline).
+  6. **Kitchen on another device uses printed tickets** (USB or local cafe LAN/Wi-Fi printer) during an internet outage.
+  7. **Closed day-ends are never rewritten; late bills are flagged** for Owner/Manager review on their original `business_date`.
+  8. **Manual offline tests must stop the local server** (do **not** turn off Wi-Fi).
+- **Sub-steps (each testable by a non-technical person):**
+  - **M8.1 — Staff Offline PIN Setup, Lock Reset & Device `sync-auth` *(Current Step)*:** `POST /staff/me/offline-pin` (strictly 6 digits, Argon2id server hash + salted PBKDF2-SHA256 browser verifier, never grants online login), `POST /staff/memberships/:userId/reset-pin-lock`, `POST /staff/devices/:deviceId/sync-auth` (purges revoked staff, updates roles/permissions/`pin_version`, returns `offlineAuthExpiresAt`, blocks revoked devices), plus minimal Setup UI to set your own 6-digit PIN, sync auth, and reset locks.
+  - **M8.2 — Offline Sync & Mismatch Review (Backend):** `POST /staff/offline-sync/bills` (idempotent batch & bill keys, never rejects unknown/null `menu_version_id`, saves `UNKNOWN_MENU_VERSION` / price mismatches / `created_by_revoked_staff` / `LATE_AFTER_DAY_END_CLOSE` flags), `GET /staff/offline-sync/mismatches`, `POST /staff/offline-sync/mismatches/:id/acknowledge`, and `generateNextOrderNumber` collision guard (`max + 1` per device prefix).
+  - **M8.3 — Offline App Shell & Local Storage Safety (PWA + IndexedDB):** Service Worker caching Billing/Print shell (strict CSP), IndexedDB stores (menu snapshot, PIN verifiers, device counters, outbox, monotonic clock), `navigator.storage.persist()` with amber warning if denied, Online/Offline pill, unsynced bill count & age badge, hard logout/`beforeunload` warnings.
+  - **M8.4 — Offline 6-Digit PIN Lock Screen & Idle Lock:** Number-pad PIN `<dialog>` (offline & after 15 min idle), 5/10/15 wrong-PIN lockout, 72h expiry, clock-rewind guard (>5 min backward forces online login), and Owner/Manager PIN prompt for offline discounts.
+  - **M8.5a — Offline Counter/Takeaway Billing, Printing & Auto-Sync:** Counter/Takeaway bills in IndexedDB using `D1-001` & `A1D1/2627/000001`, Cash / UPI (tick) / Card (tick), zero phone capture offline, local receipt/KOT print from IndexedDB, auto `sync-auth` + idempotent upload when server returns. *Manual test: stop the local server, create 2 bills & print, restart the local server, confirm auto-sync with zero duplicates.*
+  - **M8.5b — Offline Dine-In Tables on the Same Billing Device:** New tables opened offline, tables **already open** when the server stopped, adding rounds, printing KOT (only new items), printing bill, and settling (Cash / UPI tick / Card tick). **Duplicate-free sync:** client-generated UUID `clientTableSessionId`, per-round `order.idempotency_key` + `D1-001`, per-payment `payment.idempotency_key` + `A1D1/...` invoice. **Conflict handling (if another device or customer QR order changed that table):** never drop either side's orders or collected money — if the server session already received other orders or was already invoiced/closed, preserve the offline device's rounds and printed bill/invoice intact as its own reconciled record (or merge cleanly only when uninvoiced with zero conflicts) and create a **`TABLE_CONFLICT`** review flag for Manager/Owner acknowledgement before Day-End close. *Manual test: open T1 with 1 round while server is up, stop local server, add round 2 & open T2 offline, pay both, restart local server (after optionally placing a QR order on T1), verify zero duplicates and clear conflict flag if T1 changed.*
+  - **M8.6 — Mismatch & Late-Bill Review Screen (Owner & Manager):** Phone-friendly review view listing price mismatches, `UNKNOWN_MENU_VERSION`, `created_by_revoked_staff`, `TABLE_CONFLICT`, and late bills after closed Day-End, with mandatory-note Acknowledge action.
+- **Runnable Acceptance Tests (across M8.1–M8.6):**
+  - M8.1: 6-digit PIN validation (rejects 4/5/7 digits & letters), Argon2id stored in DB (never raw PIN), offline PIN never grants online login/session, `sync-auth` excludes deactivated/revoked/locked/non-enabled staff and updates `pin_version` & `offlineAuthExpiresAt`, Owner/Manager can reset lock (`403` for `BARISTA_STAFF`), cross-cafe `404`, revoked device rejected.
+  - M8.2–M8.6: Concurrent offline sync dedup (`billsDeduped`), `clientMenuVersionId = null` → saved + `UNKNOWN_MENU_VERSION`, `TABLE_CONFLICT` preserved without data loss, late bill after closed Day-End never rewrites closed snapshot, escalating 5/10/15 lockout & clock-tamper guard.
 
 #### **M9 — Swappable Printing Adapters & First Hardware Certification *(Planned)***
 - **Depends on:** M8.
