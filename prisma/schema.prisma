@@ -1161,6 +1161,8 @@ model Expense {
   amountPaise       Int                  @map("amount_paise")
   paymentMethod     ExpensePaymentMethod @map("payment_method")
   fromCashDrawer    Boolean              @default(false) @map("from_cash_drawer")
+  idempotencyKey    String?              @map("idempotency_key") @db.Uuid
+  requestHash       String?              @map("request_hash")
   note              String?
   status            EntryStatus          @default(ACTIVE)
   cancelReason      String?              @map("cancel_reason")
@@ -1174,6 +1176,7 @@ model Expense {
   category ExpenseCategory @relation(fields: [cafeId, categoryId], references: [cafeId, id])
 
   @@unique([cafeId, id])
+  @@unique([cafeId, idempotencyKey])
   @@index([cafeId, expenseDate])
   @@map("expenses")
 }
@@ -1204,6 +1207,8 @@ model VendorBill {
   billDate          DateTime    @map("bill_date") @db.Date
   billNumber        String?     @map("bill_number")
   amountPaise       Int         @map("amount_paise")
+  idempotencyKey    String?     @map("idempotency_key") @db.Uuid
+  requestHash       String?     @map("request_hash")
   note              String?
   status            EntryStatus @default(ACTIVE)
   cancelReason      String?     @map("cancel_reason")
@@ -1219,6 +1224,7 @@ model VendorBill {
   payments VendorBillPayment[]
 
   @@unique([cafeId, id])
+  @@unique([cafeId, idempotencyKey])
   @@index([cafeId, billDate])
   @@index([cafeId, vendorId])
   @@map("vendor_bills")
@@ -1232,6 +1238,8 @@ model VendorBillPayment {
   amountPaise       Int                  @map("amount_paise")
   paymentMethod     ExpensePaymentMethod @map("payment_method")
   fromCashDrawer    Boolean              @default(false) @map("from_cash_drawer")
+  idempotencyKey    String?              @map("idempotency_key") @db.Uuid
+  requestHash       String?              @map("request_hash")
   reference         String?
   note              String?
   status            EntryStatus          @default(ACTIVE)
@@ -1246,6 +1254,7 @@ model VendorBillPayment {
   vendorBill VendorBill @relation(fields: [cafeId, vendorBillId], references: [cafeId, id])
 
   @@unique([cafeId, id])
+  @@unique([cafeId, idempotencyKey])
   @@index([cafeId, paidDate])
   @@index([cafeId, vendorBillId])
   @@map("vendor_bill_payments")

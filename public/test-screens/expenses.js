@@ -2,12 +2,18 @@
  * Phone-friendly, strict CSP (no inline styles/scripts), textContent only, native <dialog>.
  */
 (function () {
-  const { el, clear, formatPaise, api, onUnauthorized, showStatus, openDialog } = window.ZipTest;
+  const { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
 
   let isAuthenticated = false;
   let categories = [];
   let vendors = [];
+  let toastTimer = null;
+
+  let expKey = uuid();
+  let expSaving = false;
+  let billKey = uuid();
+  let billSaving = false;
 
   const METHOD_LABELS = { CASH: 'Cash', UPI: 'UPI', CARD: 'Card', BANK: 'Bank' };
 
@@ -25,10 +31,54 @@
     return Math.round(num * 100);
   }
 
+  function updateBannerSlot() {
+    const hidden = $('status').classList.contains('hidden');
+    $('bannerSlot').className = hidden ? 'toast-stack hidden' : 'toast-stack';
+  }
+
+  function dismissStatus() {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    const node = $('status');
+    clear(node);
+    node.className = 'toast hidden';
+    node.setAttribute('role', 'status');
+    node.setAttribute('aria-live', 'polite');
+    updateBannerSlot();
+  }
+
   function setStatus(msg, kind) {
-    const bar = $('statusBar');
-    if (!msg) { bar.className = 'hidden'; bar.textContent = ''; return; }
-    showStatus(bar, msg, kind);
+    if (!msg) {
+      dismissStatus();
+      return;
+    }
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    const k = kind || 'ok';
+    const isError = k === 'err';
+    const node = $('status');
+    clear(node);
+    node.className = `toast ${k}`;
+    node.setAttribute('role', isError ? 'alert' : 'status');
+    node.setAttribute('aria-live', isError ? 'assertive' : 'polite');
+    node.appendChild(el('div', { class: 'toast-head' }, [
+      el('span', { class: 'toast-msg', text: msg }),
+      el('button', {
+        type: 'button',
+        class: 'toast-dismiss',
+        'aria-label': isError ? 'Dismiss error' : 'Dismiss message',
+        text: '×',
+        onclick: dismissStatus,
+      }),
+    ]));
+    updateBannerSlot();
+    if (!isError) {
+      toastTimer = setTimeout(dismissStatus, 3000);
+    }
   }
 
   function showSessionExpiredLogin() {
@@ -201,6 +251,15 @@
       if (!isCash) drawerCb.checked = false;
     });
     const refIn = el('input', { type: 'text', maxlength: '64', placeholder: 'Reference (optional)' });
+    const savePayBtn = el('button', { type: 'submit', class: 'primary big', text: 'Save Payment' });
+    let payKey = uuid();
+    let paySaving = false;
+
+    const resetPayKey = () => { payKey = uuid(); };
+    for (const inp of [dateIn, amtIn, methodSel, drawerCb, refIn]) {
+      inp.addEventListener('input', resetPayKey);
+      inp.addEventListener('change', resetPayKey);
+    }
 
     function close() {
       if (dialog.open) dialog.close();
@@ -223,16 +282,20 @@
       ]),
       el('div', { class: 'dialog-foot' }, [
         el('button', { type: 'button', text: 'Cancel', onclick: close }),
-        el('button', { type: 'submit', class: 'primary big', text: 'Save Payment' }),
+        savePayBtn,
       ]),
     ]);
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (paySaving) return;
+      paySaving = true;
+      savePayBtn.disabled = true;
       errEl.className = 'dialog-error hidden';
       try {
         await api(`/api/v1/staff/vendor-bills/${encodeURIComponent(bill.id)}/payments`, {
           method: 'POST',
+          headers: { 'Idempotency-Key': payKey },
           body: {
             paidDate: dateIn.value,
             amountPaise: parseRupeesToPaise(amtIn.value),
@@ -247,6 +310,9 @@
       } catch (err) {
         errEl.textContent = err.message;
         errEl.className = 'dialog-error';
+      } finally {
+        paySaving = false;
+        savePayBtn.disabled = false;
       }
     });
 
@@ -408,11 +474,24 @@
     } catch (err) { setStatus(err.message, 'err'); }
   });
 
+  for (const id of ['expDate', 'expAmountRs', 'expCategory', 'expMethod', 'expFromDrawer', 'expNote']) {
+    $(id).addEventListener('input', () => { expKey = uuid(); });
+    $(id).addEventListener('change', () => { expKey = uuid(); });
+  }
+  for (const id of ['billVendor', 'billCategory', 'billDate', 'billAmountRs', 'billNumber', 'billNote']) {
+    $(id).addEventListener('input', () => { billKey = uuid(); });
+    $(id).addEventListener('change', () => { billKey = uuid(); });
+  }
+
   $('addExpenseForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (expSaving) return;
+    expSaving = true;
+    $('saveExpenseBtn').disabled = true;
     try {
       await api('/api/v1/staff/expenses', {
         method: 'POST',
+        headers: { 'Idempotency-Key': expKey },
         body: {
           categoryId: $('expCategory').value,
           expenseDate: $('expDate').value,
@@ -425,9 +504,15 @@
       $('expAmountRs').value = '';
       $('expNote').value = '';
       $('expFromDrawer').checked = false;
+      expKey = uuid();
       setStatus('Expense saved.', 'ok');
       await refreshExpenses();
-    } catch (err) { setStatus(err.message, 'err'); }
+    } catch (err) {
+      setStatus(err.message, 'err');
+    } finally {
+      expSaving = false;
+      $('saveExpenseBtn').disabled = false;
+    }
   });
 
   $('addVendorForm').addEventListener('submit', async (e) => {
@@ -449,9 +534,13 @@
 
   $('addBillForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (billSaving) return;
+    billSaving = true;
+    $('saveBillBtn').disabled = true;
     try {
       await api('/api/v1/staff/vendor-bills', {
         method: 'POST',
+        headers: { 'Idempotency-Key': billKey },
         body: {
           vendorId: $('billVendor').value,
           categoryId: $('billCategory').value,
@@ -464,9 +553,15 @@
       $('billAmountRs').value = '';
       $('billNumber').value = '';
       $('billNote').value = '';
+      billKey = uuid();
       setStatus('Vendor bill saved.', 'ok');
       await Promise.all([refreshVendors(), refreshBills()]);
-    } catch (err) { setStatus(err.message, 'err'); }
+    } catch (err) {
+      setStatus(err.message, 'err');
+    } finally {
+      billSaving = false;
+      $('saveBillBtn').disabled = false;
+    }
   });
 
   $('loginForm').addEventListener('submit', async (e) => {

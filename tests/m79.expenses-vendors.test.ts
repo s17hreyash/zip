@@ -312,7 +312,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
           await app.inject({
             method: 'POST',
             url: '/api/v1/staff/expenses',
-            headers: { origin: ORIGIN },
+            headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
             cookies: { zip_staff: ownerA },
             payload: {
               categoryId: packagingCatId,
@@ -332,7 +332,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
       const exp1 = await app.inject({
         method: 'POST',
         url: '/api/v1/staff/expenses',
-        headers: { origin: ORIGIN },
+        headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
         cookies: { zip_staff: ownerA },
         payload: {
           categoryId: packagingCatId,
@@ -348,7 +348,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
       const exp2 = await app.inject({
         method: 'POST',
         url: '/api/v1/staff/expenses',
-        headers: { origin: ORIGIN },
+        headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
         cookies: { zip_staff: mgrA },
         payload: {
           categoryId: packagingCatId,
@@ -363,7 +363,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
       const expCancelRes = await app.inject({
         method: 'POST',
         url: '/api/v1/staff/expenses',
-        headers: { origin: ORIGIN },
+        headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
         cookies: { zip_staff: ownerA },
         payload: {
           categoryId: packagingCatId,
@@ -408,7 +408,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
       const billRes = await app.inject({
         method: 'POST',
         url: '/api/v1/staff/vendor-bills',
-        headers: { origin: ORIGIN },
+        headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
         cookies: { zip_staff: ownerA },
         payload: {
           vendorId,
@@ -425,7 +425,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
       const p1 = await app.inject({
         method: 'POST',
         url: `/api/v1/staff/vendor-bills/${billId}/payments`,
-        headers: { origin: ORIGIN },
+        headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
         cookies: { zip_staff: ownerA },
         payload: {
           paidDate: today,
@@ -442,7 +442,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
       const p2 = await app.inject({
         method: 'POST',
         url: `/api/v1/staff/vendor-bills/${billId}/payments`,
-        headers: { origin: ORIGIN },
+        headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
         cookies: { zip_staff: mgrA },
         payload: { paidDate: today, amountPaise: 15000, paymentMethod: 'BANK' },
       });
@@ -455,7 +455,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
           await app.inject({
             method: 'POST',
             url: `/api/v1/staff/vendor-bills/${billId}/payments`,
-            headers: { origin: ORIGIN },
+            headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
             cookies: { zip_staff: ownerA },
             payload: { paidDate: today, amountPaise: 15001, paymentMethod: 'UPI' },
           })
@@ -561,7 +561,7 @@ describe('M7.9 (Phase b) — Expenses, Vendors, Vendor Bills, Part Payments, Dra
           await app.inject({
             method: 'POST',
             url: `/api/v1/staff/vendor-bills/${billId}/payments`,
-            headers: { origin: ORIGIN },
+            headers: { origin: ORIGIN, 'idempotency-key': randomUUID() },
             cookies: { zip_staff: ownerB },
             payload: { paidDate: today, amountPaise: 1000, paymentMethod: 'CASH' },
           })

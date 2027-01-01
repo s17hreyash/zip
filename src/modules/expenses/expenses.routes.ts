@@ -1,6 +1,6 @@
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import type { PrismaClient } from '@prisma/client';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { AppError } from '../../shared/types.js';
@@ -26,6 +26,18 @@ const dateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const methodSchema = z.enum(['CASH', 'UPI', 'CARD', 'BANK']);
 const amountSchema = z.number().int().positive().max(1_000_000_000);
 const cancelSchema = z.object({ reason: z.string().trim().min(2).max(300) }).strict();
+
+function requireIdempotencyKey(req: FastifyRequest): string {
+  const raw = req.headers['idempotency-key'];
+  if (typeof raw !== 'string' || !uuidSchema.safeParse(raw).success) {
+    throw new AppError(
+      400,
+      'IDEMPOTENCY_KEY_REQUIRED',
+      'A valid UUID Idempotency-Key header is required.',
+    );
+  }
+  return raw;
+}
 
 export async function registerExpenseRoutes(
   app: FastifyInstance<Server, IncomingMessage, ServerResponse, Logger>,
@@ -67,6 +79,7 @@ export async function registerExpenseRoutes(
   });
 
   app.post('/api/v1/staff/expenses', { preHandler: guard }, async (req, reply) => {
+    const idempotencyKey = requireIdempotencyKey(req);
     const body = z
       .object({
         categoryId: uuidSchema,
@@ -79,8 +92,11 @@ export async function registerExpenseRoutes(
       .strict()
       .safeParse(req.body);
     if (!body.success) throw new AppError(400, 'VALIDATION_ERROR', 'Invalid expense payload.');
-    const data = await createExpense(deps.prisma, req.staffAuth!, body.data);
-    return reply.code(201).send({ data, meta: { requestId: req.id } });
+    const result = await createExpense(deps.prisma, req.staffAuth!, {
+      idempotencyKey,
+      ...body.data,
+    });
+    return reply.code(result.statusCode).send({ data: result.data, meta: { requestId: req.id } });
   });
 
   app.post('/api/v1/staff/expenses/:id/cancel', { preHandler: guard }, async (req, reply) => {
@@ -135,6 +151,7 @@ export async function registerExpenseRoutes(
   });
 
   app.post('/api/v1/staff/vendor-bills', { preHandler: guard }, async (req, reply) => {
+    const idempotencyKey = requireIdempotencyKey(req);
     const body = z
       .object({
         vendorId: uuidSchema,
@@ -147,8 +164,11 @@ export async function registerExpenseRoutes(
       .strict()
       .safeParse(req.body);
     if (!body.success) throw new AppError(400, 'VALIDATION_ERROR', 'Invalid vendor bill payload.');
-    const data = await createVendorBill(deps.prisma, req.staffAuth!, body.data);
-    return reply.code(201).send({ data, meta: { requestId: req.id } });
+    const result = await createVendorBill(deps.prisma, req.staffAuth!, {
+      idempotencyKey,
+      ...body.data,
+    });
+    return reply.code(result.statusCode).send({ data: result.data, meta: { requestId: req.id } });
   });
 
   app.post('/api/v1/staff/vendor-bills/:id/cancel', { preHandler: guard }, async (req, reply) => {
@@ -162,6 +182,7 @@ export async function registerExpenseRoutes(
   });
 
   app.post('/api/v1/staff/vendor-bills/:id/payments', { preHandler: guard }, async (req, reply) => {
+    const idempotencyKey = requireIdempotencyKey(req);
     const params = z.object({ id: uuidSchema }).safeParse(req.params);
     const body = z
       .object({
@@ -177,13 +198,13 @@ export async function registerExpenseRoutes(
     if (!params.success || !body.success) {
       throw new AppError(400, 'VALIDATION_ERROR', 'Invalid vendor payment payload.');
     }
-    const data = await recordVendorBillPayment(
+    const result = await recordVendorBillPayment(
       deps.prisma,
       req.staffAuth!,
       params.data.id,
-      body.data,
+      { idempotencyKey, ...body.data },
     );
-    return reply.code(201).send({ data, meta: { requestId: req.id } });
+    return reply.code(result.statusCode).send({ data: result.data, meta: { requestId: req.id } });
   });
 
   app.post('/api/v1/staff/vendor-bill-payments/:id/cancel', { preHandler: guard }, async (req, reply) => {

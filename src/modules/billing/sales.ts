@@ -12,6 +12,21 @@ export type SalesDbClient = PrismaClient | Prisma.TransactionClient;
 export const VOID_ORDER_STATUSES: OrderStatus[] = ['CANCELLED', 'REJECTED', 'EXPIRED'];
 
 /**
+ * In-memory predicate mirroring `countableSalesOrderWhere` (single source of truth).
+ */
+export function isOrderCountedInSales(order: {
+  orderStatus: OrderStatus;
+  paymentStatus: string;
+}): boolean {
+  if (VOID_ORDER_STATUSES.includes(order.orderStatus)) return false;
+  return (
+    order.paymentStatus === 'PAID' ||
+    order.paymentStatus === 'REFUNDED' ||
+    order.orderStatus === 'COMPLETED'
+  );
+}
+
+/**
  * Single authoritative filter for orders that count as a "sale":
  * - Must NOT be CANCELLED, REJECTED, or EXPIRED
  * - Must be fully PAID, REFUNDED, or COMPLETED

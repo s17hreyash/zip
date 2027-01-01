@@ -1,10 +1,11 @@
-import type { OrderChannel, PaymentMethod, PrismaClient } from '@prisma/client';
+import type { OrderChannel, OrderStatus, PaymentMethod, PrismaClient } from '@prisma/client';
 import { AppError, type StaffAuthContext } from '../../shared/types.js';
 import { getLocalDayUtcBounds, parseBusinessDate } from '../billing/billing.service.js';
 import {
   VOID_ORDER_STATUSES,
   aggregateCountableSalesOrders,
   countableSalesOrderWhere,
+  isOrderCountedInSales,
 } from '../billing/sales.js';
 import { computeDrawerCashOutPaise, computeExpensesSummary } from '../expenses/expenses.service.js';
 
@@ -25,25 +26,52 @@ const NOT_ADDED_YET = {
   amountPaise: null as null,
 };
 
+interface ProfitLinkableTarget {
+  order: { orderStatus: OrderStatus; paymentStatus: string } | null;
+  tableSession: {
+    orders: Array<{ orderStatus: OrderStatus; paymentStatus: string }>;
+  } | null;
+}
+
+function isTargetCountedInSales(target: ProfitLinkableTarget): boolean {
+  if (target.order) return isOrderCountedInSales(target.order);
+  if (target.tableSession) return target.tableSession.orders.some(isOrderCountedInSales);
+  return false;
+}
+
+const PROFIT_TARGET_SELECT = {
+  order: { select: { orderStatus: true, paymentStatus: true } },
+  tableSession: {
+    select: {
+      orders: { select: { orderStatus: true, paymentStatus: true } },
+    },
+  },
+} as const;
+
 function buildExpensesAndProfit(input: {
   totalSalesPaise: bigint;
   totalTaxPaise: bigint;
-  refundsPaise: number;
-  waivedPaise: number;
+  profitRefundsPaise: number;
+  profitWaivedPaise: number;
   exp: Awaited<ReturnType<typeof computeExpensesSummary>>;
 }) {
   if (!input.exp.hasExpenses) {
     return {
       expenses: NOT_ADDED_YET,
-      profit: { ...NOT_ADDED_YET, formula: PROFIT_FORMULA },
+      profit: {
+        ...NOT_ADDED_YET,
+        formula: PROFIT_FORMULA,
+        refundsSubtractedPaise: input.profitRefundsPaise,
+        waivedSubtractedPaise: input.profitWaivedPaise,
+      },
       expensesByCategory: [] as typeof input.exp.byCategory,
     };
   }
   const estimatedProfitBig =
     input.totalSalesPaise -
     input.totalTaxPaise -
-    BigInt(input.refundsPaise) -
-    BigInt(input.waivedPaise) -
+    BigInt(input.profitRefundsPaise) -
+    BigInt(input.profitWaivedPaise) -
     input.exp.totalExpensesPaiseBigInt;
   return {
     expenses: {
@@ -57,6 +85,8 @@ function buildExpensesAndProfit(input: {
       status: 'ESTIMATED' as const,
       label: 'Estimated profit',
       formula: PROFIT_FORMULA,
+      refundsSubtractedPaise: input.profitRefundsPaise,
+      waivedSubtractedPaise: input.profitWaivedPaise,
       amountPaise: Number(estimatedProfitBig),
     },
     expensesByCategory: input.exp.byCategory,
@@ -195,11 +225,18 @@ export async function getDashboardReport(
       }),
       prisma.refund.findMany({
         where: { cafeId: auth.activeCafeId, refundedAt: { gte: startUtc, lt: endUtc } },
-        select: { method: true, amountPaise: true },
+        select: {
+          method: true,
+          amountPaise: true,
+          payment: { select: PROFIT_TARGET_SELECT },
+        },
       }),
       prisma.payment.findMany({
         where: { cafeId: auth.activeCafeId, status: 'WAIVED', createdAt: { gte: startUtc, lt: endUtc } },
-        select: { amountPaise: true },
+        select: {
+          amountPaise: true,
+          ...PROFIT_TARGET_SELECT,
+        },
       }),
       computeExpensesSummary(prisma, auth.activeCafeId, businessDate),
       computeDrawerCashOutPaise(prisma, auth.activeCafeId, businessDate),
@@ -208,11 +245,17 @@ export async function getDashboardReport(
   const agg = await aggregateCountableSalesOrders(prisma, auth.activeCafeId, countableOrders);
   const paymentSplit = buildPaymentSplit(paidPayments, refunds);
   const totalWaivedPaise = waivedPayments.reduce((sum, p) => sum + p.amountPaise, 0);
+  const profitRefundsPaise = refunds
+    .filter((r) => isTargetCountedInSales(r.payment))
+    .reduce((sum, r) => sum + r.amountPaise, 0);
+  const profitWaivedPaise = waivedPayments
+    .filter((p) => isTargetCountedInSales(p))
+    .reduce((sum, p) => sum + p.amountPaise, 0);
   const financial = buildExpensesAndProfit({
     totalSalesPaise: agg.totalSalesPaise,
     totalTaxPaise: agg.totalTaxPaise,
-    refundsPaise: paymentSplit.totalRefundsPaise,
-    waivedPaise: totalWaivedPaise,
+    profitRefundsPaise,
+    profitWaivedPaise,
     exp: expSummary,
   });
 
@@ -302,11 +345,18 @@ export async function getMonthlyReport(
       }),
       prisma.refund.findMany({
         where: { cafeId: auth.activeCafeId, refundedAt: { gte: startUtc, lt: endUtc } },
-        select: { method: true, amountPaise: true },
+        select: {
+          method: true,
+          amountPaise: true,
+          payment: { select: PROFIT_TARGET_SELECT },
+        },
       }),
       prisma.payment.findMany({
         where: { cafeId: auth.activeCafeId, status: 'WAIVED', createdAt: { gte: startUtc, lt: endUtc } },
-        select: { amountPaise: true },
+        select: {
+          amountPaise: true,
+          ...PROFIT_TARGET_SELECT,
+        },
       }),
       computeExpensesSummary(prisma, auth.activeCafeId, { gte: startDate, lte: endDate }),
     ]);
@@ -314,11 +364,17 @@ export async function getMonthlyReport(
   const agg = await aggregateCountableSalesOrders(prisma, auth.activeCafeId, countableOrders);
   const paymentSplit = buildPaymentSplit(paidPayments, refunds);
   const totalWaivedPaise = waivedPayments.reduce((sum, p) => sum + p.amountPaise, 0);
+  const profitRefundsPaise = refunds
+    .filter((r) => isTargetCountedInSales(r.payment))
+    .reduce((sum, r) => sum + r.amountPaise, 0);
+  const profitWaivedPaise = waivedPayments
+    .filter((p) => isTargetCountedInSales(p))
+    .reduce((sum, p) => sum + p.amountPaise, 0);
   const financial = buildExpensesAndProfit({
     totalSalesPaise: agg.totalSalesPaise,
     totalTaxPaise: agg.totalTaxPaise,
-    refundsPaise: paymentSplit.totalRefundsPaise,
-    waivedPaise: totalWaivedPaise,
+    profitRefundsPaise,
+    profitWaivedPaise,
     exp: expSummary,
   });
 

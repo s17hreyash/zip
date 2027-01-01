@@ -35,8 +35,11 @@
     </form>
   </main>
 
+  <div id="bannerSlot" class="toast-stack hidden">
+    <div id="status" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
   <main id="appSection" class="page-container dash-container hidden">
-    <div id="statusBar" class="hidden" role="status" aria-live="polite"></div>
 
     <div id="forbiddenCard" class="card stack-sm hidden">
       <h1>Access Denied</h1>
@@ -91,7 +94,7 @@
             <span>Note (optional)</span>
             <input id="expNote" type="text" maxlength="300" placeholder="e.g. Milk &amp; coffee beans">
           </label>
-          <button type="submit" class="primary big">Save Expense</button>
+          <button id="saveExpenseBtn" type="submit" class="primary big">Save Expense</button>
         </form>
 
         <form id="addCategoryForm" class="card dash-toolbar">
@@ -164,7 +167,7 @@
               <input id="billNote" type="text" maxlength="300" placeholder="Optional details">
             </label>
           </div>
-          <button type="submit" class="primary big">Save Vendor Bill</button>
+          <button id="saveBillBtn" type="submit" class="primary big">Save Vendor Bill</button>
         </form>
 
         <div class="card stack-sm">

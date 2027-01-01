@@ -444,6 +444,8 @@ describe('M7.8 — Owner Dashboard & Monthly Report (Day-End Parity, RBAC & Cros
         status: 'NOT_ADDED_YET',
         label: 'Not added yet',
         formula: 'sales - tax - refunds - waived - expenses',
+        refundsSubtractedPaise: 4000,
+        waivedSubtractedPaise: 15000,
         amountPaise: null,
       });
       expect(mo.expenses).toEqual({ status: 'NOT_ADDED_YET', label: 'Not added yet', amountPaise: null });
@@ -451,6 +453,8 @@ describe('M7.8 — Owner Dashboard & Monthly Report (Day-End Parity, RBAC & Cros
         status: 'NOT_ADDED_YET',
         label: 'Not added yet',
         formula: 'sales - tax - refunds - waived - expenses',
+        refundsSubtractedPaise: 4000,
+        waivedSubtractedPaise: 15000,
         amountPaise: null,
       });
 

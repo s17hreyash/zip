@@ -1,8 +1,17 @@
 import type { ExpensePaymentMethod, Prisma, PrismaClient } from '@prisma/client';
+import { hashToken } from '../../shared/crypto.js';
 import { AppError, type StaffAuthContext } from '../../shared/types.js';
 import { writeAuditLog } from '../audit/audit.service.js';
 
 export type ExpenseDbClient = PrismaClient | Prisma.TransactionClient;
+
+function isUniqueConstraintError(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { code?: unknown }).code === 'P2002');
+}
+
+function hashPayload(payload: Record<string, unknown>): string {
+  return hashToken(JSON.stringify(payload));
+}
 
 export const DEFAULT_EXPENSE_CATEGORIES = [
   'Rent',
@@ -289,6 +298,7 @@ export async function createExpense(
   prisma: PrismaClient,
   auth: StaffAuthContext,
   input: {
+    idempotencyKey: string;
     categoryId: string;
     expenseDate: string;
     amountPaise: number;
@@ -301,48 +311,87 @@ export async function createExpense(
   const fromCashDrawer = Boolean(input.fromCashDrawer);
   assertDrawerRule(input.paymentMethod, fromCashDrawer);
   const expenseDate = parseDateOnly(input.expenseDate, 'expenseDate');
+  const note = input.note?.trim() || null;
+  const requestHash = hashPayload({
+    kind: 'expense',
+    categoryId: input.categoryId,
+    expenseDate: input.expenseDate,
+    amountPaise: input.amountPaise,
+    paymentMethod: input.paymentMethod,
+    fromCashDrawer,
+    note,
+  });
 
-  return prisma.$transaction(async (tx) => {
-    const cat = await tx.expenseCategory.findFirst({
-      where: { id: input.categoryId, cafeId: auth.activeCafeId, isActive: true },
-      select: { id: true, name: true },
-    });
-    if (!cat) {
-      throw new AppError(404, 'NOT_FOUND', 'Expense category not found.');
-    }
-
-    const created = await tx.expense.create({
-      data: {
-        cafeId: auth.activeCafeId,
-        categoryId: cat.id,
-        expenseDate,
-        amountPaise: input.amountPaise,
-        paymentMethod: input.paymentMethod,
-        fromCashDrawer,
-        note: input.note?.trim() || null,
-        status: 'ACTIVE',
-        createdByUserId: auth.userId,
-      },
+  const replayOrConflict = async () => {
+    const existing = await prisma.expense.findFirst({
+      where: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
       include: { category: { select: { name: true } } },
     });
+    if (!existing) return null;
+    if (existing.requestHash !== requestHash) {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'This Idempotency-Key was already used for a different expense.',
+      );
+    }
+    return { statusCode: 200 as const, data: { ...serializeExpense(existing), replayed: true } };
+  };
 
-    await writeAuditLog(tx, {
-      cafeId: auth.activeCafeId,
-      actorUserId: auth.userId,
-      actorRole: auth.role,
-      action: 'expense.created',
-      entityType: 'expense',
-      entityId: created.id,
-      metadata: {
-        expenseDate: input.expenseDate,
-        amountPaise: created.amountPaise,
-        categoryName: cat.name,
-        paymentMethod: created.paymentMethod,
-        fromCashDrawer: created.fromCashDrawer,
-      },
+  const pre = await replayOrConflict();
+  if (pre) return pre;
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const cat = await tx.expenseCategory.findFirst({
+        where: { id: input.categoryId, cafeId: auth.activeCafeId, isActive: true },
+        select: { id: true, name: true },
+      });
+      if (!cat) {
+        throw new AppError(404, 'NOT_FOUND', 'Expense category not found.');
+      }
+
+      const created = await tx.expense.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          categoryId: cat.id,
+          expenseDate,
+          amountPaise: input.amountPaise,
+          paymentMethod: input.paymentMethod,
+          fromCashDrawer,
+          idempotencyKey: input.idempotencyKey,
+          requestHash,
+          note,
+          status: 'ACTIVE',
+          createdByUserId: auth.userId,
+        },
+        include: { category: { select: { name: true } } },
+      });
+
+      await writeAuditLog(tx, {
+        cafeId: auth.activeCafeId,
+        actorUserId: auth.userId,
+        actorRole: auth.role,
+        action: 'expense.created',
+        entityType: 'expense',
+        entityId: created.id,
+        metadata: {
+          expenseDate: input.expenseDate,
+          amountPaise: created.amountPaise,
+          categoryName: cat.name,
+          paymentMethod: created.paymentMethod,
+          fromCashDrawer: created.fromCashDrawer,
+        },
+      });
+      return { statusCode: 201 as const, data: { ...serializeExpense(created), replayed: false } };
     });
-    return serializeExpense(created);
-  });
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      const winner = await replayOrConflict();
+      if (winner) return winner;
+    }
+    throw err;
+  }
 }
 
 export async function cancelExpense(
@@ -582,6 +631,7 @@ export async function createVendorBill(
   prisma: PrismaClient,
   auth: StaffAuthContext,
   input: {
+    idempotencyKey: string;
     vendorId: string;
     categoryId: string;
     billDate: string;
@@ -592,50 +642,94 @@ export async function createVendorBill(
 ) {
   assertOwnerOrManager(auth);
   const billDate = parseDateOnly(input.billDate, 'billDate');
+  const billNumber = input.billNumber?.trim() || null;
+  const note = input.note?.trim() || null;
+  const requestHash = hashPayload({
+    kind: 'vendor_bill',
+    vendorId: input.vendorId,
+    categoryId: input.categoryId,
+    billDate: input.billDate,
+    billNumber,
+    amountPaise: input.amountPaise,
+    note,
+  });
 
-  return prisma.$transaction(async (tx) => {
-    const [vendor, cat] = await Promise.all([
-      tx.vendor.findFirst({ where: { id: input.vendorId, cafeId: auth.activeCafeId, isActive: true }, select: { id: true, name: true } }),
-      tx.expenseCategory.findFirst({ where: { id: input.categoryId, cafeId: auth.activeCafeId, isActive: true }, select: { id: true, name: true } }),
-    ]);
-    if (!vendor) throw new AppError(404, 'NOT_FOUND', 'Vendor not found.');
-    if (!cat) throw new AppError(404, 'NOT_FOUND', 'Expense category not found.');
-
-    const created = await tx.vendorBill.create({
-      data: {
-        cafeId: auth.activeCafeId,
-        vendorId: vendor.id,
-        categoryId: cat.id,
-        billDate,
-        billNumber: input.billNumber?.trim() || null,
-        amountPaise: input.amountPaise,
-        note: input.note?.trim() || null,
-        status: 'ACTIVE',
-        createdByUserId: auth.userId,
-      },
+  const replayOrConflict = async () => {
+    const existing = await prisma.vendorBill.findFirst({
+      where: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
       include: {
         vendor: { select: { name: true } },
         category: { select: { name: true } },
-        payments: true,
+        payments: { orderBy: [{ paidDate: 'desc' }, { createdAt: 'desc' }] },
       },
     });
+    if (!existing) return null;
+    if (existing.requestHash !== requestHash) {
+      throw new AppError(
+        409,
+        'IDEMPOTENCY_CONFLICT',
+        'This Idempotency-Key was already used for a different vendor bill.',
+      );
+    }
+    return { statusCode: 200 as const, data: { ...serializeVendorBill(existing), replayed: true } };
+  };
 
-    await writeAuditLog(tx, {
-      cafeId: auth.activeCafeId,
-      actorUserId: auth.userId,
-      actorRole: auth.role,
-      action: 'vendor_bill.created',
-      entityType: 'vendor_bill',
-      entityId: created.id,
-      metadata: {
-        vendorName: vendor.name,
-        categoryName: cat.name,
-        billDate: input.billDate,
-        amountPaise: created.amountPaise,
-      },
+  const pre = await replayOrConflict();
+  if (pre) return pre;
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const [vendor, cat] = await Promise.all([
+        tx.vendor.findFirst({ where: { id: input.vendorId, cafeId: auth.activeCafeId, isActive: true }, select: { id: true, name: true } }),
+        tx.expenseCategory.findFirst({ where: { id: input.categoryId, cafeId: auth.activeCafeId, isActive: true }, select: { id: true, name: true } }),
+      ]);
+      if (!vendor) throw new AppError(404, 'NOT_FOUND', 'Vendor not found.');
+      if (!cat) throw new AppError(404, 'NOT_FOUND', 'Expense category not found.');
+
+      const created = await tx.vendorBill.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          vendorId: vendor.id,
+          categoryId: cat.id,
+          billDate,
+          billNumber,
+          amountPaise: input.amountPaise,
+          idempotencyKey: input.idempotencyKey,
+          requestHash,
+          note,
+          status: 'ACTIVE',
+          createdByUserId: auth.userId,
+        },
+        include: {
+          vendor: { select: { name: true } },
+          category: { select: { name: true } },
+          payments: true,
+        },
+      });
+
+      await writeAuditLog(tx, {
+        cafeId: auth.activeCafeId,
+        actorUserId: auth.userId,
+        actorRole: auth.role,
+        action: 'vendor_bill.created',
+        entityType: 'vendor_bill',
+        entityId: created.id,
+        metadata: {
+          vendorName: vendor.name,
+          categoryName: cat.name,
+          billDate: input.billDate,
+          amountPaise: created.amountPaise,
+        },
+      });
+      return { statusCode: 201 as const, data: { ...serializeVendorBill(created), replayed: false } };
     });
-    return serializeVendorBill(created);
-  });
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      const winner = await replayOrConflict();
+      if (winner) return winner;
+    }
+    throw err;
+  }
 }
 
 export async function cancelVendorBill(
@@ -710,6 +804,7 @@ export async function recordVendorBillPayment(
   auth: StaffAuthContext,
   billId: string,
   input: {
+    idempotencyKey: string;
     paidDate: string;
     amountPaise: number;
     paymentMethod: ExpensePaymentMethod;
@@ -722,65 +817,33 @@ export async function recordVendorBillPayment(
   const fromCashDrawer = Boolean(input.fromCashDrawer);
   assertDrawerRule(input.paymentMethod, fromCashDrawer);
   const paidDate = parseDateOnly(input.paidDate, 'paidDate');
+  const reference = input.reference?.trim() || null;
+  const note = input.note?.trim() || null;
+  const requestHash = hashPayload({
+    kind: 'vendor_bill_payment',
+    vendorBillId: billId,
+    paidDate: input.paidDate,
+    amountPaise: input.amountPaise,
+    paymentMethod: input.paymentMethod,
+    fromCashDrawer,
+    reference,
+    note,
+  });
 
-  return prisma.$transaction(async (tx) => {
-    const found = await tx.vendorBill.findFirst({
-      where: { id: billId, cafeId: auth.activeCafeId },
-      select: { id: true },
+  const replayOrConflict = async () => {
+    const existing = await prisma.vendorBillPayment.findFirst({
+      where: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
     });
-    if (!found) throw new AppError(404, 'NOT_FOUND', 'Vendor bill not found.');
-    await tx.$queryRaw`SELECT id FROM vendor_bills WHERE id = ${found.id}::uuid AND cafe_id = ${auth.activeCafeId}::uuid FOR UPDATE`;
-
-    const bill = await tx.vendorBill.findUniqueOrThrow({
-      where: { id: found.id },
-      include: { payments: { where: { status: 'ACTIVE' }, select: { amountPaise: true } } },
-    });
-    if (bill.status === 'CANCELLED') {
-      throw new AppError(409, 'BILL_CANCELLED', 'Cannot pay a cancelled vendor bill.');
-    }
-    const alreadyPaid = bill.payments.reduce((sum, p) => sum + p.amountPaise, 0);
-    if (alreadyPaid + input.amountPaise > bill.amountPaise) {
+    if (!existing) return null;
+    if (existing.vendorBillId !== billId || existing.requestHash !== requestHash) {
       throw new AppError(
         409,
-        'OVERPAYMENT_NOT_ALLOWED',
-        'Payment amount exceeds the pending balance on this vendor bill.',
-        { amountPaise: bill.amountPaise, paidPaise: alreadyPaid, pendingPaise: bill.amountPaise - alreadyPaid },
+        'IDEMPOTENCY_CONFLICT',
+        'This Idempotency-Key was already used for a different vendor payment.',
       );
     }
-
-    const payment = await tx.vendorBillPayment.create({
-      data: {
-        cafeId: auth.activeCafeId,
-        vendorBillId: bill.id,
-        paidDate,
-        amountPaise: input.amountPaise,
-        paymentMethod: input.paymentMethod,
-        fromCashDrawer,
-        reference: input.reference?.trim() || null,
-        note: input.note?.trim() || null,
-        status: 'ACTIVE',
-        createdByUserId: auth.userId,
-      },
-    });
-
-    await writeAuditLog(tx, {
-      cafeId: auth.activeCafeId,
-      actorUserId: auth.userId,
-      actorRole: auth.role,
-      action: 'vendor_bill_payment.created',
-      entityType: 'vendor_bill_payment',
-      entityId: payment.id,
-      metadata: {
-        vendorBillId: bill.id,
-        paidDate: input.paidDate,
-        amountPaise: payment.amountPaise,
-        paymentMethod: payment.paymentMethod,
-        fromCashDrawer: payment.fromCashDrawer,
-      },
-    });
-
-    const refreshed = await tx.vendorBill.findUniqueOrThrow({
-      where: { id: bill.id },
+    const refreshed = await prisma.vendorBill.findUniqueOrThrow({
+      where: { id: existing.vendorBillId },
       include: {
         vendor: { select: { name: true } },
         category: { select: { name: true } },
@@ -788,18 +851,155 @@ export async function recordVendorBillPayment(
       },
     });
     return {
-      payment: {
-        id: payment.id,
-        vendorBillId: payment.vendorBillId,
-        paidDate: formatDateOnly(payment.paidDate),
-        amountPaise: payment.amountPaise,
-        paymentMethod: payment.paymentMethod,
-        fromCashDrawer: payment.fromCashDrawer,
-        status: payment.status,
+      statusCode: 200 as const,
+      data: {
+        payment: {
+          id: existing.id,
+          vendorBillId: existing.vendorBillId,
+          paidDate: formatDateOnly(existing.paidDate),
+          amountPaise: existing.amountPaise,
+          paymentMethod: existing.paymentMethod,
+          fromCashDrawer: existing.fromCashDrawer,
+          status: existing.status,
+        },
+        bill: serializeVendorBill(refreshed),
+        replayed: true,
       },
-      bill: serializeVendorBill(refreshed),
     };
-  });
+  };
+
+  const pre = await replayOrConflict();
+  if (pre) return pre;
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const found = await tx.vendorBill.findFirst({
+        where: { id: billId, cafeId: auth.activeCafeId },
+        select: { id: true },
+      });
+      if (!found) throw new AppError(404, 'NOT_FOUND', 'Vendor bill not found.');
+      await tx.$queryRaw`SELECT id FROM vendor_bills WHERE id = ${found.id}::uuid AND cafe_id = ${auth.activeCafeId}::uuid FOR UPDATE`;
+
+      // Re-check inside lock to avoid races with a concurrent winner
+      const existingInTx = await tx.vendorBillPayment.findFirst({
+        where: { cafeId: auth.activeCafeId, idempotencyKey: input.idempotencyKey },
+      });
+      if (existingInTx) {
+        if (existingInTx.vendorBillId !== billId || existingInTx.requestHash !== requestHash) {
+          throw new AppError(
+            409,
+            'IDEMPOTENCY_CONFLICT',
+            'This Idempotency-Key was already used for a different vendor payment.',
+          );
+        }
+        const refreshed = await tx.vendorBill.findUniqueOrThrow({
+          where: { id: billId },
+          include: {
+            vendor: { select: { name: true } },
+            category: { select: { name: true } },
+            payments: { orderBy: [{ paidDate: 'desc' }, { createdAt: 'desc' }] },
+          },
+        });
+        return {
+          statusCode: 200 as const,
+          data: {
+            payment: {
+              id: existingInTx.id,
+              vendorBillId: existingInTx.vendorBillId,
+              paidDate: formatDateOnly(existingInTx.paidDate),
+              amountPaise: existingInTx.amountPaise,
+              paymentMethod: existingInTx.paymentMethod,
+              fromCashDrawer: existingInTx.fromCashDrawer,
+              status: existingInTx.status,
+            },
+            bill: serializeVendorBill(refreshed),
+            replayed: true,
+          },
+        };
+      }
+
+      const bill = await tx.vendorBill.findUniqueOrThrow({
+        where: { id: found.id },
+        include: { payments: { where: { status: 'ACTIVE' }, select: { amountPaise: true } } },
+      });
+      if (bill.status === 'CANCELLED') {
+        throw new AppError(409, 'BILL_CANCELLED', 'Cannot pay a cancelled vendor bill.');
+      }
+      const alreadyPaid = bill.payments.reduce((sum, p) => sum + p.amountPaise, 0);
+      if (alreadyPaid + input.amountPaise > bill.amountPaise) {
+        throw new AppError(
+          409,
+          'OVERPAYMENT_NOT_ALLOWED',
+          'Payment amount exceeds the pending balance on this vendor bill.',
+          { amountPaise: bill.amountPaise, paidPaise: alreadyPaid, pendingPaise: bill.amountPaise - alreadyPaid },
+        );
+      }
+
+      const payment = await tx.vendorBillPayment.create({
+        data: {
+          cafeId: auth.activeCafeId,
+          vendorBillId: bill.id,
+          paidDate,
+          amountPaise: input.amountPaise,
+          paymentMethod: input.paymentMethod,
+          fromCashDrawer,
+          idempotencyKey: input.idempotencyKey,
+          requestHash,
+          reference,
+          note,
+          status: 'ACTIVE',
+          createdByUserId: auth.userId,
+        },
+      });
+
+      await writeAuditLog(tx, {
+        cafeId: auth.activeCafeId,
+        actorUserId: auth.userId,
+        actorRole: auth.role,
+        action: 'vendor_bill_payment.created',
+        entityType: 'vendor_bill_payment',
+        entityId: payment.id,
+        metadata: {
+          vendorBillId: bill.id,
+          paidDate: input.paidDate,
+          amountPaise: payment.amountPaise,
+          paymentMethod: payment.paymentMethod,
+          fromCashDrawer: payment.fromCashDrawer,
+        },
+      });
+
+      const refreshed = await tx.vendorBill.findUniqueOrThrow({
+        where: { id: bill.id },
+        include: {
+          vendor: { select: { name: true } },
+          category: { select: { name: true } },
+          payments: { orderBy: [{ paidDate: 'desc' }, { createdAt: 'desc' }] },
+        },
+      });
+      return {
+        statusCode: 201 as const,
+        data: {
+          payment: {
+            id: payment.id,
+            vendorBillId: payment.vendorBillId,
+            paidDate: formatDateOnly(payment.paidDate),
+            amountPaise: payment.amountPaise,
+            paymentMethod: payment.paymentMethod,
+            fromCashDrawer: payment.fromCashDrawer,
+            status: payment.status,
+          },
+          bill: serializeVendorBill(refreshed),
+          replayed: false,
+        },
+      };
+    });
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      const winner = await replayOrConflict();
+      if (winner) return winner;
+    }
+    throw err;
+  }
 }
 
 export async function cancelVendorBillPayment(
