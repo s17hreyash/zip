@@ -7,22 +7,15 @@
   <link rel="stylesheet" href="/test/styles.css">
 </head>
 <body class="page-standard">
-  <header class="topbar">
-    <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
-    <nav class="topbar-nav" aria-label="Staff navigation">
-      <a class="nav-link" href="/test/counter">Billing</a>
-      <a id="navDashboardLink" class="nav-link hidden" href="/test/dashboard">Dashboard</a>
-      <a class="nav-link active" href="/test/kitchen">Kitchen</a>
-      <a class="nav-link" href="/test/setup">Setup</a>
-    </nav>
-    <div class="topbar-spacer"></div>
-    <div id="topbarControls" class="row-nowrap hidden">
+  <header id="staffTopbar" class="topbar"></header>
+
+  <div id="kitchenMenuControls" class="hidden stack-sm">
+    <label class="dialog-label">
+      <span>Kitchen device</span>
       <select id="deviceSelect" aria-label="Kitchen device"></select>
-      <span id="staffWho" class="topbar-chip"></span>
-      <button id="refreshBtn" type="button">Refresh</button>
-      <button id="logoutBtn" type="button">Log out</button>
-    </div>
-  </header>
+    </label>
+    <button id="refreshBtn" type="button">Refresh</button>
+  </div>
 
   <div class="banner-slot">
     <div id="status" class="hidden" role="status" aria-live="polite"></div>

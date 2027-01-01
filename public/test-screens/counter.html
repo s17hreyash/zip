@@ -7,45 +7,22 @@
   <link rel="stylesheet" href="/test/styles.css">
 </head>
 <body class="pos-body">
-  <header class="topbar">
-    <a class="brand" href="/test"><span class="brand-mark">.Z</span><span>.ZIP</span></a>
-    <nav id="headerNav" class="topbar-nav hidden" aria-label="Billing navigation">
-      <button id="navTablesBtn" type="button" class="view-tab active">Tables</button>
-      <button id="navOrdersBtn" type="button" class="view-tab">Orders (0)</button>
-      <a id="navDashboardLink" class="nav-link hidden" href="/test/dashboard">Dashboard</a>
-    </nav>
-    <div class="topbar-spacer"></div>
-    <button id="menuBtn" type="button" class="hidden" aria-haspopup="dialog" aria-controls="menuDialog">Menu</button>
-  </header>
+  <header id="staffTopbar" class="topbar"></header>
 
-  <dialog id="menuDialog" class="pos-menu-dialog" aria-label="Billing menu">
-    <div class="dialog-head">
-      <h2>Menu</h2>
-      <button id="closeMenuBtn" type="button" class="icon-btn" aria-label="Close menu">×</button>
-    </div>
-    <div class="dialog-body">
-      <div id="staffWho" class="topbar-chip"></div>
-      <a id="menuDashboardLink" class="menu-list-item hidden" href="/test/dashboard">Dashboard</a>
-      <a class="menu-list-item" href="/test/kitchen">Kitchen Queue</a>
-      <a class="menu-list-item" href="/test/setup">Cafe Setup</a>
-      <button id="menuDayEndBtn" type="button" class="menu-list-item">Day-End Closing</button>
-      <label class="dialog-label">
-        <span>Active device</span>
-        <select id="deviceSelect" aria-label="Active billing device"></select>
-      </label>
-      <label class="dialog-label">
-        <span>Receipt width</span>
-        <select id="paperWidthSelect" aria-label="Receipt width">
-          <option value="80">80mm</option>
-          <option value="58">58mm</option>
-        </select>
-      </label>
-      <div class="action-grid-2">
-        <button id="refreshAllBtn" type="button">Refresh</button>
-        <button id="logoutBtn" type="button" class="danger">Log out</button>
-      </div>
-    </div>
-  </dialog>
+  <div id="billingMenuControls" class="hidden stack-sm">
+    <label class="dialog-label">
+      <span>Active device</span>
+      <select id="deviceSelect" aria-label="Active billing device"></select>
+    </label>
+    <label class="dialog-label">
+      <span>Receipt width</span>
+      <select id="paperWidthSelect" aria-label="Receipt width">
+        <option value="80">80mm</option>
+        <option value="58">58mm</option>
+      </select>
+    </label>
+    <button id="refreshAllBtn" type="button">Refresh</button>
+  </div>
 
   <div id="bannerSlot" class="toast-stack hidden">
     <div id="status" class="toast hidden" role="status" aria-live="polite"></div>

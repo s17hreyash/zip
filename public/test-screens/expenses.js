@@ -2,13 +2,22 @@
  * Phone-friendly, strict CSP (no inline styles/scripts), textContent only, native <dialog>.
  */
 (function () {
-  const { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog } = window.ZipTest;
+  const { el, clear, formatPaise, uuid, api, onUnauthorized, showStatus, openDialog, initStaffNav } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
 
   let isAuthenticated = false;
   let categories = [];
   let vendors = [];
   let toastTimer = null;
+
+  const staffNav = initStaffNav({
+    activePage: 'expenses',
+    onLogout: async () => {
+      isAuthenticated = false;
+      await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
+      location.reload();
+    },
+  });
 
   let expKey = uuid();
   let expSaving = false;
@@ -82,9 +91,9 @@
   }
 
   function showSessionExpiredLogin() {
+    staffNav.clearAuth();
     isAuthenticated = false;
     $('appSection').classList.add('hidden');
-    $('logoutBtn').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -442,8 +451,8 @@
     isAuthenticated = true;
     $('loginSection').classList.add('hidden');
     $('appSection').classList.remove('hidden');
-    $('logoutBtn').classList.remove('hidden');
     $('loginStatus').className = 'hidden';
+    staffNav.setAuth(me);
 
     if (me.role !== 'OWNER' && me.role !== 'MANAGER') {
       $('forbiddenCard').classList.remove('hidden');
@@ -582,12 +591,6 @@
     } finally {
       btn.disabled = false;
     }
-  });
-
-  $('logoutBtn').addEventListener('click', async () => {
-    isAuthenticated = false;
-    await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
-    location.reload();
   });
 
   syncExpDrawerVisibility();

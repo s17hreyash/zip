@@ -404,6 +404,270 @@
     }
   }
 
+  /**
+   * Native in-page confirmation dialog (strict CSP, no window.confirm).
+   * Resolves to true when confirmed, false when cancelled.
+   */
+  function confirmDialog(opts) {
+    return new Promise((resolve) => {
+      const options = opts || {};
+      const dialog = el('dialog', { class: 'pos-dialog', 'aria-label': options.title || 'Confirm' });
+      let settled = false;
+      function finish(ok) {
+        if (settled) return;
+        settled = true;
+        if (dialog.open) dialog.close();
+        if (dialog.parentNode) dialog.parentNode.removeChild(dialog);
+        resolve(ok);
+      }
+
+      const cancelBtn = el('button', {
+        type: 'button',
+        text: options.cancelText || 'Cancel',
+        onclick: () => finish(false),
+      });
+      const okBtn = el('button', {
+        type: 'button',
+        class: options.danger ? 'danger big' : 'primary big',
+        text: options.confirmText || 'Confirm',
+        onclick: () => finish(true),
+      });
+
+      dialog.addEventListener('cancel', (e) => {
+        e.preventDefault();
+        finish(false);
+      });
+      dialog.appendChild(el('div', { class: 'dialog-head' }, [
+        el('h2', { text: options.title || 'Confirm' }),
+      ]));
+      dialog.appendChild(el('div', { class: 'dialog-body' }, [
+        el('p', { class: 'muted', text: options.message || 'Are you sure?' }),
+      ]));
+      dialog.appendChild(el('div', { class: 'dialog-foot' }, [cancelBtn, okBtn]));
+      document.body.appendChild(dialog);
+      dialog.showModal();
+      cancelBtn.focus();
+    });
+  }
+
+  const STAFF_NAV_ITEMS = [
+    { id: 'tables', label: 'Tables', href: '/test/counter', header: true, roles: ['OWNER', 'MANAGER', 'BARISTA_STAFF'] },
+    { id: 'orders', label: 'Orders', href: '/test/counter?view=orders', header: true, roles: ['OWNER', 'MANAGER', 'BARISTA_STAFF'] },
+    { id: 'kitchen', label: 'Kitchen', href: '/test/kitchen', header: true, roles: ['OWNER', 'MANAGER', 'BARISTA_STAFF'] },
+    { id: 'dashboard', label: 'Dashboard', href: '/test/dashboard', header: true, roles: ['OWNER', 'MANAGER'] },
+    { id: 'expenses', label: 'Expenses & Vendors', href: '/test/expenses', header: false, roles: ['OWNER', 'MANAGER'] },
+    { id: 'dayend', label: 'Day-End', href: '/test/counter?view=dayend', header: false, roles: ['OWNER', 'MANAGER'] },
+    { id: 'setup', label: 'Setup', href: '/test/setup', header: false, roles: ['OWNER', 'MANAGER'] },
+  ];
+
+  /**
+   * Single shared header & Menu dialog builder for all staff pages.
+   * Strict CSP, textContent only, role-gated visibility, draft-loss confirmation.
+   */
+  function initStaffNav(opts) {
+    const options = opts || {};
+    const header = document.getElementById(options.headerId || 'staffTopbar');
+    if (!header) {
+      throw new Error('Missing #staffTopbar header element.');
+    }
+    clear(header);
+
+    let activePage = options.activePage || 'tables';
+    let currentRole = null;
+    let ordersCount = null;
+    let isSignedIn = false;
+
+    const existingDialog = document.getElementById('staffMenuDialog');
+    if (existingDialog) existingDialog.remove();
+
+    const mobileLabelEl = el('span', { class: 'mobile-page-label', text: '' });
+    const navEl = el('nav', { class: 'topbar-nav hidden', 'aria-label': 'Staff navigation' });
+    const menuBtn = el('button', {
+      id: 'staffMenuBtn',
+      type: 'button',
+      class: 'menu-toggle-btn hidden',
+      'aria-haspopup': 'dialog',
+      'aria-controls': 'staffMenuDialog',
+      text: 'Menu',
+    });
+
+    const staffChip = el('div', { class: 'topbar-chip', text: '' });
+    const menuLinksWrap = el('div', { class: 'stack-sm' });
+    const menuExtrasWrap = el('div', { class: 'stack-sm menu-extras hidden' });
+    const logoutBtn = el('button', {
+      type: 'button',
+      class: 'danger action-full',
+      text: 'Log out',
+    });
+
+    const menuDialog = el('dialog', {
+      id: 'staffMenuDialog',
+      class: 'pos-menu-dialog',
+      'aria-label': 'Staff menu',
+    });
+    const closeMenu = () => {
+      if (menuDialog.open) menuDialog.close();
+    };
+
+    menuDialog.appendChild(el('div', { class: 'dialog-head' }, [
+      el('h2', { text: 'Menu' }),
+      el('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Close menu', text: '×', onclick: closeMenu }),
+    ]));
+
+    const bodyChildren = [staffChip, menuLinksWrap];
+    if (Array.isArray(options.extraControls) && options.extraControls.length > 0) {
+      for (const ctrl of options.extraControls) {
+        if (!ctrl) continue;
+        ctrl.classList.remove('hidden');
+        menuExtrasWrap.appendChild(ctrl);
+      }
+      menuExtrasWrap.classList.remove('hidden');
+      bodyChildren.push(menuExtrasWrap);
+    }
+    bodyChildren.push(logoutBtn);
+    menuDialog.appendChild(el('div', { class: 'dialog-body' }, bodyChildren));
+    menuDialog.addEventListener('click', (e) => {
+      if (e.target === menuDialog) closeMenu();
+    });
+    document.body.appendChild(menuDialog);
+
+    async function handleNavClick(e, item) {
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+      if (typeof options.onNavigate === 'function' && options.onNavigate(item.id)) {
+        e.preventDefault();
+        closeMenu();
+        return;
+      }
+      if (typeof options.beforeLeave === 'function' && options.beforeLeave()) {
+        e.preventDefault();
+        closeMenu();
+        const ok = await confirmDialog({
+          title: 'Unsent items on bill',
+          message: options.beforeLeaveMessage || 'You have unsent items on a bill. Leave Billing and lose these unsent items?',
+          confirmText: 'Leave & discard',
+          cancelText: 'Stay on Billing',
+          danger: true,
+        });
+        if (ok) {
+          if (typeof options.onConfirmedLeave === 'function') options.onConfirmedLeave();
+          window.location.href = item.href;
+        }
+      } else {
+        closeMenu();
+      }
+    }
+
+    const brandLink = el('a', {
+      class: 'brand',
+      href: '/test/counter',
+      onclick: (e) => handleNavClick(e, STAFF_NAV_ITEMS[0]),
+    }, [
+      el('span', { class: 'brand-mark', text: '.Z' }),
+      el('span', { text: '.ZIP' }),
+    ]);
+
+    header.appendChild(brandLink);
+    header.appendChild(mobileLabelEl);
+    header.appendChild(navEl);
+    header.appendChild(el('div', { class: 'topbar-spacer' }));
+    header.appendChild(menuBtn);
+
+    menuBtn.addEventListener('click', () => {
+      if (!menuDialog.open) menuDialog.showModal();
+    });
+
+    logoutBtn.addEventListener('click', async () => {
+      if (typeof options.beforeLeave === 'function' && options.beforeLeave()) {
+        closeMenu();
+        const ok = await confirmDialog({
+          title: 'Unsent items on bill',
+          message: 'You have unsent items on a bill. Log out and lose these unsent items?',
+          confirmText: 'Log out',
+          cancelText: 'Cancel',
+          danger: true,
+        });
+        if (!ok) return;
+        if (typeof options.onConfirmedLeave === 'function') options.onConfirmedLeave();
+      }
+      closeMenu();
+      if (typeof options.onLogout === 'function') await options.onLogout();
+    });
+
+    function itemLabel(item) {
+      if (item.id === 'orders' && typeof ordersCount === 'number') {
+        return `Orders (${ordersCount})`;
+      }
+      return item.label;
+    }
+
+    function render() {
+      const currentMeta = STAFF_NAV_ITEMS.find((i) => i.id === activePage);
+      mobileLabelEl.textContent = isSignedIn && currentMeta ? currentMeta.label : '';
+      mobileLabelEl.className = isSignedIn && currentMeta ? 'mobile-page-label' : 'mobile-page-label hidden';
+
+      navEl.className = isSignedIn ? 'topbar-nav' : 'topbar-nav hidden';
+      menuBtn.className = isSignedIn ? 'menu-toggle-btn' : 'menu-toggle-btn hidden';
+
+      clear(navEl);
+      clear(menuLinksWrap);
+      if (!isSignedIn || !currentRole) return;
+
+      for (const item of STAFF_NAV_ITEMS) {
+        if (!item.roles.includes(currentRole)) continue;
+        const isActive = item.id === activePage;
+        const text = itemLabel(item);
+
+        if (item.header) {
+          const link = el('a', {
+            class: isActive ? 'nav-link active' : 'nav-link',
+            href: item.href,
+            'aria-current': isActive ? 'page' : false,
+            text,
+            onclick: (e) => handleNavClick(e, item),
+          });
+          navEl.appendChild(link);
+        }
+
+        const menuItem = el('a', {
+          class: isActive ? 'menu-list-item active' : 'menu-list-item',
+          href: item.href,
+          'aria-current': isActive ? 'page' : false,
+          text,
+          onclick: (e) => handleNavClick(e, item),
+        });
+        menuLinksWrap.appendChild(menuItem);
+      }
+    }
+
+    render();
+
+    return {
+      setAuth(me) {
+        isSignedIn = Boolean(me);
+        currentRole = me ? me.role : null;
+        if (me && me.user) {
+          staffChip.textContent = formatStaffLabel(me.user.fullName, me.role);
+        }
+        render();
+      },
+      clearAuth() {
+        isSignedIn = false;
+        currentRole = null;
+        closeMenu();
+        render();
+      },
+      setActive(pageId) {
+        activePage = pageId;
+        render();
+      },
+      setOrdersCount(n) {
+        ordersCount = Number.isFinite(Number(n)) ? Number(n) : null;
+        render();
+      },
+      closeMenu,
+    };
+  }
+
   window.ZipTest = {
     el,
     clear,
@@ -413,6 +677,8 @@
     onUnauthorized,
     showStatus,
     openDialog,
+    confirmDialog,
+    initStaffNav,
     channelLabel,
     orderStatusLabel,
     paymentStatusLabel,

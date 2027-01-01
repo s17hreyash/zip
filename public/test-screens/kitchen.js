@@ -10,6 +10,7 @@
     api,
     onUnauthorized,
     showStatus,
+    initStaffNav,
     channelLabel,
     paymentStatusLabel,
     formatStaffLabel,
@@ -24,6 +25,17 @@
   let sse = null;
   let lastEventId = '';
   let isAuthenticated = false;
+
+  const staffNav = initStaffNav({
+    activePage: 'kitchen',
+    extraControls: [$('kitchenMenuControls')],
+    onLogout: async () => {
+      stopConnections();
+      isAuthenticated = false;
+      await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
+      location.reload();
+    },
+  });
 
   function setOnlineBadge(isOnline, detail) {
     const badge = $('onlineBadge');
@@ -45,11 +57,10 @@
 
   function showSessionExpiredLogin() {
     stopConnections();
+    staffNav.clearAuth();
     isAuthenticated = false;
     $('controlsSection').classList.add('hidden');
     $('queueSection').classList.add('hidden');
-    $('topbarControls').classList.add('hidden');
-    $('navDashboardLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -240,12 +251,9 @@
     $('loginSection').classList.add('hidden');
     $('controlsSection').classList.remove('hidden');
     $('queueSection').classList.remove('hidden');
-    $('topbarControls').classList.remove('hidden');
-    const canViewDash = me.role === 'OWNER' || me.role === 'MANAGER';
-    $('navDashboardLink').classList.toggle('hidden', !canViewDash);
+    staffNav.setAuth(me);
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Sign in to view the live kitchen queue.';
-    $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);
     const devs = await api('/api/v1/staff/devices');
     populatePhysicalDevices($('deviceSelect'), devs.devices || [], DEVICE_STORAGE_KEY);
     await loadSnapshot();
@@ -278,13 +286,6 @@
     if (e && e.status === 401 && isAuthenticated) return;
     showStatus($('status'), e.message, 'err');
   }));
-
-  $('logoutBtn').addEventListener('click', async () => {
-    stopConnections();
-    isAuthenticated = false;
-    await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
-    location.reload();
-  });
 
   api('/api/v1/auth/staff/me', { skipAuthHandler: true }).then(onAuthenticated).catch(() => {});
 })();

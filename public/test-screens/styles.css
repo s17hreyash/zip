@@ -1285,6 +1285,34 @@ dialog.pos-menu-dialog::backdrop {
   color: var(--accent);
   text-decoration: none;
 }
+.menu-list-item.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.menu-extras {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.menu-toggle-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 700;
+}
+.mobile-page-label {
+  display: none;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+@media (max-width: 639px) {
+  .topbar-nav { display: none; }
+  .mobile-page-label { display: inline-block; }
+}
 
 .pay-total-banner {
   background: var(--accent-soft);

@@ -11,6 +11,7 @@
     api,
     onUnauthorized,
     openDialog,
+    initStaffNav,
     channelLabel,
     orderStatusLabel,
     paymentStatusLabel,
@@ -36,7 +37,51 @@
   let activeCategory = 'ALL'; // 'ALL' | 'FAV' | categoryId
   let selectedTarget = { kind: 'takeaway' }; // { kind: 'takeaway' } | { kind: 'table', tableId }
   let isAuthenticated = false;
+  let currentRole = null;
+  let confirmedLeave = false;
   let customerFieldsOpen = false;
+
+  const initialViewParam = new URLSearchParams(window.location.search).get('view');
+  if (initialViewParam === 'orders' || initialViewParam === 'dayend') {
+    activeScreen = initialViewParam;
+  }
+
+  function hasUnsentDraftItems() {
+    for (const cart of draftCarts.values()) {
+      if (cart && Array.isArray(cart.items) && cart.items.length > 0) return true;
+    }
+    return false;
+  }
+
+  window.addEventListener('beforeunload', (e) => {
+    if (!confirmedLeave && hasUnsentDraftItems()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+
+  const staffNav = initStaffNav({
+    activePage: activeScreen === 'order' ? 'tables' : activeScreen,
+    extraControls: [$('billingMenuControls')],
+    beforeLeave: () => !confirmedLeave && hasUnsentDraftItems(),
+    onConfirmedLeave: () => {
+      confirmedLeave = true;
+    },
+    onNavigate: (pageId) => {
+      if (!isAuthenticated) return false;
+      if (pageId === 'tables' || pageId === 'orders' || pageId === 'dayend') {
+        showScreen(pageId);
+        return true;
+      }
+      return false;
+    },
+    onLogout: async () => {
+      stopLiveStream();
+      isAuthenticated = false;
+      await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
+      location.reload();
+    },
+  });
 
   // Per-target draft carts survive live refreshes AND 401 session expiry.
   const draftCarts = new Map(); // 'takeaway' | tableId -> { key, items: [...] }
@@ -145,13 +190,10 @@
 
   function showSessionExpiredLogin() {
     stopLiveStream();
-    if ($('menuDialog').open) $('menuDialog').close();
+    staffNav.clearAuth();
     isAuthenticated = false;
+    currentRole = null;
     $('appSection').classList.add('hidden');
-    $('headerNav').classList.add('hidden');
-    $('menuBtn').classList.add('hidden');
-    $('navDashboardLink').classList.add('hidden');
-    $('menuDashboardLink').classList.add('hidden');
     $('dayEndDashboardLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
@@ -290,19 +332,31 @@
 
   // --- Screen Navigation ---
   function showScreen(name) {
-    activeScreen = name;
-    $('tablesScreen').className = name === 'tables' ? 'tables-screen' : 'tables-screen hidden';
-    $('orderScreen').className = name === 'order' ? 'order-screen' : 'order-screen hidden';
-    $('ordersScreen').className = name === 'orders' ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
-    $('dayEndScreen').className = name === 'dayend' ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
+    let target = name;
+    if (target === 'dayend' && currentRole !== 'OWNER' && currentRole !== 'MANAGER') {
+      target = 'tables';
+    }
+    activeScreen = target;
+    $('tablesScreen').className = target === 'tables' ? 'tables-screen' : 'tables-screen hidden';
+    $('orderScreen').className = target === 'order' ? 'order-screen' : 'order-screen hidden';
+    $('ordersScreen').className = target === 'orders' ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
+    $('dayEndScreen').className = target === 'dayend' ? 'tab-pane-scroll' : 'tab-pane-scroll hidden';
 
-    $('navTablesBtn').className = name === 'tables' ? 'view-tab active' : 'view-tab';
-    $('navOrdersBtn').className = name === 'orders' ? 'view-tab active' : 'view-tab';
+    staffNav.setActive(target === 'order' ? 'tables' : target);
 
-    if (name === 'order') {
+    try {
+      const url = new URL(window.location.href);
+      if (target === 'orders' || target === 'dayend') url.searchParams.set('view', target);
+      else url.searchParams.delete('view');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    } catch {
+      // ignore history errors
+    }
+
+    if (target === 'order') {
       renderOrderScreen();
       $('quickSearchInput').focus();
-    } else if (name === 'tables') {
+    } else if (target === 'tables') {
       renderTablesScreen();
     }
   }
@@ -1555,7 +1609,7 @@
     const activeOrders = ordersCache.filter((o) => !TERMINAL.has(o.orderStatus));
     const doneTodayOrders = ordersCache.filter((o) => TERMINAL.has(o.orderStatus) && isSameLocalDay(o.createdAt));
 
-    $('navOrdersBtn').textContent = `Orders (${activeOrders.length})`;
+    staffNav.setOrdersCount(activeOrders.length);
     const box = $('ordersBox');
     clear(box);
 
@@ -1615,9 +1669,7 @@
     sse.onerror = () => {};
   }
 
-  // --- Wire Header & Buttons ---
-  $('navTablesBtn').addEventListener('click', () => showScreen('tables'));
-  $('navOrdersBtn').addEventListener('click', () => showScreen('orders'));
+  // --- Wire Buttons ---
   $('backToTablesBtn').addEventListener('click', () => showScreen('tables'));
   $('ordersBackBtn').addEventListener('click', () => showScreen('tables'));
   $('dayEndBackBtn').addEventListener('click', () => showScreen('tables'));
@@ -1632,16 +1684,6 @@
     $('walkInInputs').className = customerFieldsOpen ? 'walkin-fields' : 'walkin-fields hidden';
     $('toggleCustomerBtn').textContent = customerFieldsOpen ? '− Hide customer' : '+ Add customer';
     if (customerFieldsOpen) $('walkPhone').focus();
-  });
-
-  $('menuBtn').addEventListener('click', () => $('menuDialog').showModal());
-  $('closeMenuBtn').addEventListener('click', () => $('menuDialog').close());
-  $('menuDialog').addEventListener('click', (e) => {
-    if (e.target === $('menuDialog')) $('menuDialog').close();
-  });
-  $('menuDayEndBtn').addEventListener('click', () => {
-    $('menuDialog').close();
-    showScreen('dayend');
   });
 
   // Keyboard shortcuts
@@ -1660,7 +1702,8 @@
       showScreen('dayend');
     } else if (k === 'm') {
       e.preventDefault();
-      $('menuDialog').showModal();
+      const mb = $('staffMenuBtn');
+      if (mb) mb.click();
     } else if (k === 'k') {
       e.preventDefault();
       showScreen('order');
@@ -1680,17 +1723,15 @@
 
   async function onAuthenticated(me) {
     isAuthenticated = true;
+    confirmedLeave = false;
+    currentRole = me.role;
     $('loginSection').classList.add('hidden');
     $('appSection').classList.remove('hidden');
-    $('headerNav').classList.remove('hidden');
-    $('menuBtn').classList.remove('hidden');
     const canViewDash = me.role === 'OWNER' || me.role === 'MANAGER';
-    $('navDashboardLink').classList.toggle('hidden', !canViewDash);
-    $('menuDashboardLink').classList.toggle('hidden', !canViewDash);
     $('dayEndDashboardLink').classList.toggle('hidden', !canViewDash);
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Sign in to open billing and table service.';
-    $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);
+    staffNav.setAuth(me);
     const cafeData = await api('/api/v1/staff/cafe');
     currentCafeSlug = cafeData.cafe.slug;
     await refreshAll();
@@ -1722,7 +1763,7 @@
 
   $('refreshAllBtn').addEventListener('click', withBusy($('refreshAllBtn'), async () => {
     await refreshAll();
-    $('menuDialog').close();
+    staffNav.closeMenu();
   }));
 
   $('previewDayEndBtn').addEventListener('click', withBusy($('previewDayEndBtn'), async () => {
@@ -1760,13 +1801,6 @@
     });
     notify(`Day-end closed. Cash variance: ${formatPaise(res.cashVariancePaise)}.`, 'ok');
   }));
-
-  $('logoutBtn').addEventListener('click', async () => {
-    stopLiveStream();
-    isAuthenticated = false;
-    await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
-    location.reload();
-  });
 
   updateBannerSlot();
   api('/api/v1/auth/staff/me', { skipAuthHandler: true }).then(onAuthenticated).catch(() => {});

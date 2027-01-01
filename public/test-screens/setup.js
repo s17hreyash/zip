@@ -1,15 +1,24 @@
 /* .ZIP Setup Screen. Strictly textContent, CSP-safe, 401 session-expired handling (keeps unsent inputs). */
 (function () {
-  const { el, clear, api, onUnauthorized, showStatus, formatStaffLabel } = window.ZipTest;
+  const { el, clear, api, onUnauthorized, showStatus, initStaffNav } = window.ZipTest;
   const $ = (id) => document.getElementById(id);
   let currentCafeSlug = '';
   let isAuthenticated = false;
 
+  const staffNav = initStaffNav({
+    activePage: 'setup',
+    extraControls: [$('setupMenuControls')],
+    onLogout: async () => {
+      isAuthenticated = false;
+      await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
+      location.reload();
+    },
+  });
+
   function showSessionExpiredLogin() {
+    staffNav.clearAuth();
     isAuthenticated = false;
     $('setupSection').classList.add('hidden');
-    $('topbarControls').classList.add('hidden');
-    $('navDashboardLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -57,14 +66,9 @@
     isAuthenticated = true;
     $('loginSection').classList.add('hidden');
     $('setupSection').classList.remove('hidden');
-    $('topbarControls').classList.remove('hidden');
-    const canViewDash = Boolean(me && (me.role === 'OWNER' || me.role === 'MANAGER'));
-    $('navDashboardLink').classList.toggle('hidden', !canViewDash);
+    staffNav.setAuth(me);
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Owner or Manager sign-in to configure devices, tables, UPI, and menu.';
-    if (me && me.user) {
-      $('staffWho').textContent = formatStaffLabel(me.user.fullName, me.role);
-    }
     await refresh();
   }
 
@@ -93,12 +97,6 @@
     if (e && e.status === 401 && isAuthenticated) return;
     showStatus($('status'), e.message, 'err');
   }));
-
-  $('logoutBtn').addEventListener('click', async () => {
-    isAuthenticated = false;
-    await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
-    location.reload();
-  });
 
   $('addDevBtn').addEventListener('click', async () => {
     try {

@@ -10,6 +10,7 @@
     api,
     onUnauthorized,
     showStatus,
+    initStaffNav,
     channelLabel,
     paymentMethodLabel,
     formatStaffLabel,
@@ -19,6 +20,15 @@
 
   let isAuthenticated = false;
   let activeTab = 'today';
+
+  const staffNav = initStaffNav({
+    activePage: 'dashboard',
+    onLogout: async () => {
+      isAuthenticated = false;
+      await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
+      location.reload();
+    },
+  });
 
   function svgEl(tag, attrs, text) {
     const node = document.createElementNS(SVG_NS, tag);
@@ -32,10 +42,9 @@
   }
 
   function showSessionExpiredLogin() {
+    staffNav.clearAuth();
     isAuthenticated = false;
     $('appSection').classList.add('hidden');
-    $('logoutBtn').classList.add('hidden');
-    $('navExpensesLink').classList.add('hidden');
     $('loginSection').classList.remove('hidden');
     $('loginNotice').className = 'warn';
     $('loginNotice').textContent = 'Your login ended. Please sign in again.';
@@ -354,19 +363,17 @@
     isAuthenticated = true;
     $('loginSection').classList.add('hidden');
     $('appSection').classList.remove('hidden');
-    $('logoutBtn').classList.remove('hidden');
     $('loginStatus').className = 'hidden';
     $('loginNotice').className = 'muted';
     $('loginNotice').textContent = 'Owner and Manager only. Sign in to view sales reports.';
+    staffNav.setAuth(me);
 
     if (me.role !== 'OWNER' && me.role !== 'MANAGER') {
       $('forbiddenCard').classList.remove('hidden');
       $('dashContent').classList.add('hidden');
-      $('navExpensesLink').classList.add('hidden');
       return;
     }
 
-    $('navExpensesLink').classList.remove('hidden');
     $('forbiddenCard').classList.add('hidden');
     $('dashContent').classList.remove('hidden');
     $('dashSubtitle').textContent = formatStaffLabel(me.user.fullName, me.role);
@@ -409,12 +416,6 @@
     } finally {
       btn.disabled = false;
     }
-  });
-
-  $('logoutBtn').addEventListener('click', async () => {
-    isAuthenticated = false;
-    await api('/api/v1/auth/staff/logout', { method: 'POST', skipAuthHandler: true }).catch(() => {});
-    location.reload();
   });
 
   api('/api/v1/auth/staff/me', { skipAuthHandler: true }).then(onAuthenticated).catch(() => {});
